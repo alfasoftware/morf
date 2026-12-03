@@ -143,10 +143,12 @@ public class DatabaseSchemaManager {
       if (!tableStatements.isEmpty()) {
         log.debug("tableStatements.size(): " + tableStatements.size());
         viewsDeployedByThis.get().clear(); // this will force a drop and redeploy, needed in case the views are affected.
+      } else if (viewDefinitionsChanged(schema)) {
+        viewsDeployedByThis.get().clear(); // as above, so that views which depend on a changed view are redeployed too
       }
 
       // Drop all views in the schema and create the ones we need.
-      // note that if this class deployed the view already, then leave it alone as it means the view must be based on the current definition
+      // note that if this class deployed the view already, then leave it alone as its definition has not changed
       Collection<View> viewsToDrop = viewCache(producerCache).values().stream().filter(v->!viewsDeployedByThis.get().contains(v.getName().toUpperCase())).collect(toList());
       Collection<View> viewToDeploy = schema.views().stream().filter(v->!viewsDeployedByThis.get().contains(v.getName().toUpperCase())).collect(toList());;
       ViewChanges changes = new ViewChanges(
@@ -206,6 +208,31 @@ public class DatabaseSchemaManager {
     } finally {
       producerCache.close();
     }
+  }
+
+
+  /**
+   * A schema can define a view differently from the schema that this deployed it for, for example when the view is
+   * built from whatever a test has configured. Views are compared as the upgrade compares them, by the hash of their SQL.
+   *
+   * @return true if {@code schema} defines a view that this has deployed differently.
+   */
+  private boolean viewDefinitionsChanged(Schema schema) {
+    for (View view : schema.views()) {
+      String name = view.getName().toUpperCase();
+      if (viewsDeployedByThis.get().contains(name) && !sameDefinition(views.get().get(name), view)) {
+        if (log.isDebugEnabled()) log.debug("View [" + view.getName() + "] has a new definition");
+        return true;
+      }
+    }
+    return false;
+  }
+
+
+  private boolean sameDefinition(View deployed, View view) {
+    return deployed != null
+        && deployed.knowsSelectStatement()
+        && dialect.get().convertStatementToHash(deployed.getSelectStatement()).equals(dialect.get().convertStatementToHash(view.getSelectStatement()));
   }
 
 
