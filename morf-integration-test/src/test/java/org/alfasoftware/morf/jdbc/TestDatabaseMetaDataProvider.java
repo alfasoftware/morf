@@ -338,11 +338,11 @@ public class TestDatabaseMetaDataProvider {
 
 
   /**
-   * Validates that the openSchemaResources throws an exception when an invalid expression index that is not a
+   * Validates that the openSchemaResources ignores the column when an invalid expression index or column not found that is not a
    * performance index exists on a table.
    */
   @Test
-  public void testTableWithTypesWithInvalidExpressionIndexThrowsException() {
+  public void testTableWithTypesWithInvalidExpressionReturnsIndexWithNoColumns() {
     try(SchemaResource schemaResource = database.openSchemaResource()) {
       assertTrue(schemaResource.tableExists("WithTypes"));
       Table table = schemaResource.getTable("WithTypes");
@@ -367,19 +367,23 @@ public class TestDatabaseMetaDataProvider {
 
     SqlScriptExecutor sqlExecutor;
 
-    switch(database.sqlDialect().getDatabaseType().identifier()) {
+    String dbDialect = database.sqlDialect().getDatabaseType().identifier();
+    switch(dbDialect) {
       case "PGSQL":
       case "ORACLE":
         sqlExecutor = sqlScriptExecutorProvider.get(new LoggingSqlScriptVisitor());
         sqlExecutor.execute("CREATE INDEX WithTypes_2 ON " + database.getSchemaName() + ".WithTypes (LENGTH(primaryStringCol))");
 
         // open schema resource again to re-read index definitions and throw exception due to invalid index
-        assertThrows(IllegalArgumentException.class, () -> {
-          try (SchemaResource schemaResource = database.openSchemaResource()) {
-            schemaResource.getAdditionalMetadata().ifPresent(additionalMetadata ->
-                assertEquals(0, additionalMetadata.ignoredIndexes().size()));
-          }
-        });
+        SchemaResource schemaResource = database.openSchemaResource();
+
+        String indexName = dbDialect.equals("PGSQL") ? "withtypes_2" : "WithTypes_2";
+        schemaResource.getAdditionalMetadata().ifPresent(additionalMetadata ->
+            assertEquals("Ignored index with no columns", 0, additionalMetadata.getTable("WithTypes").indexes()
+                .stream()
+                .filter(index -> index.getName().equals(indexName))
+                .findFirst().get().columnNames().size())
+        );
 
         sqlExecutor.execute("DROP INDEX WithTypes_2");
         break;
