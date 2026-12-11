@@ -501,9 +501,11 @@ public class OracleMetaDataProvider implements AdditionalMetadata {
           }
 
           // Correct the case on the column name
+          String columnNameToFind = columnName;
           columnName = getColumnCorrectCase(currentTable, columnName);
           if (StringUtils.isEmpty(columnName)) {
-            throw new IllegalArgumentException("Found a column that is an expression in an index.");
+            log.info("Found a column that could be an expression in an index. Table: " + tableName + " Index: " + indexName + " Column:" + columnNameToFind);
+            columnName = columnNameToFind;
           }
 
           lastIndex.columnNames().add(columnName);
