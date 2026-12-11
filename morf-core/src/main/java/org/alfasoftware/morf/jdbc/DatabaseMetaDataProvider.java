@@ -838,9 +838,8 @@ public abstract class DatabaseMetaDataProvider implements Schema {
               }
             } else {
               if (StringUtils.isEmpty(realColumnName)) {
-                log.info("Found a column that could be an expression in an index. Column:" + dbColumnName);
-                indexColumns.computeIfAbsent(indexName, k -> ImmutableList.builder());
-                continue;
+                log.info("Found a column that could be an expression in an index. Table: " + tableName + " Index: " + indexName + " Column:" + dbColumnName);
+                columnName = createRealName(dbColumnName, dbColumnName);
               }
               indexColumns.computeIfAbsent(indexName, k -> ImmutableList.builder())
                 .add(columnName);

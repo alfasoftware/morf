@@ -44,6 +44,7 @@ import static org.junit.Assert.fail;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Function;
 
@@ -337,11 +338,11 @@ public class TestDatabaseMetaDataProvider {
 
 
   /**
-   * Validates that the openSchemaResources ignores the column when an invalid expression index or column not found that is not a
+   * Validates that the openSchemaResources keeps the original column name when an invalid expression index or column not found that is not a
    * performance index exists on a table.
    */
   @Test
-  public void testTableWithTypesWithInvalidExpressionReturnsIndexWithNoColumns() {
+  public void testTableWithTypesWithInvalidExpressionReturnsIndexWithOriginalColumnName() {
     try(SchemaResource schemaResource = database.openSchemaResource()) {
       assertTrue(schemaResource.tableExists("WithTypes"));
       Table table = schemaResource.getTable("WithTypes");
@@ -377,8 +378,9 @@ public class TestDatabaseMetaDataProvider {
         SchemaResource schemaResource = database.openSchemaResource();
 
         String indexName = dbDialect.equals("PGSQL") ? "withtypes_2" : "WithTypes_2";
+
         schemaResource.getAdditionalMetadata().ifPresent(additionalMetadata ->
-            assertEquals("Ignored index with no columns", 0, additionalMetadata.getTable("WithTypes").indexes()
+            assertEquals("Ignored index with no columns", 1, additionalMetadata.getTable("WithTypes").indexes()
                 .stream()
                 .filter(index -> index.getName().equals(indexName))
                 .findFirst().get().columnNames().size())
