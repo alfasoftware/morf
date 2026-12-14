@@ -434,7 +434,8 @@ class H2Dialect extends SqlDialect {
   @Override
   protected String getSqlForDateToYyyymmdd(Function function) {
     String sqlExpression = getSqlFrom(function.getArguments().get(0));
-    return String.format("CAST(SUBSTRING(%1$s, 1, 4)||SUBSTRING(%1$s, 6, 2)||SUBSTRING(%1$s, 9, 2) AS DECIMAL(8))",sqlExpression);
+    // The expression is written once, so that a non-deterministic one (using RAND()) is evaluated once
+    return String.format("CAST(REPLACE(SUBSTRING(%s, 1, 10), '-', '') AS DECIMAL(8))", sqlExpression);
   }
 
 
@@ -445,7 +446,8 @@ class H2Dialect extends SqlDialect {
   protected String getSqlForDateToYyyymmddHHmmss(Function function) {
     String sqlExpression = getSqlFrom(function.getArguments().get(0));
     // Example for CURRENT_TIMESTAMP() -> 2015-06-23 11:25:08.11
-    return String.format("CAST(SUBSTRING(%1$s, 1, 4)||SUBSTRING(%1$s, 6, 2)||SUBSTRING(%1$s, 9, 2)||SUBSTRING(%1$s, 12, 2)||SUBSTRING(%1$s, 15, 2)||SUBSTRING(%1$s, 18, 2) AS DECIMAL(14))", sqlExpression);
+    // The expression is written once, so that a non-deterministic one (using RAND()) is evaluated once
+    return String.format("CAST(REPLACE(REPLACE(REPLACE(SUBSTRING(%s, 1, 19), '-', ''), ' ', ''), ':', '') AS DECIMAL(14))", sqlExpression);
   }
 
 

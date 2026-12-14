@@ -883,7 +883,7 @@ public class TestH2Dialect extends AbstractSqlDialectTest {
    */
   @Override
   protected String expectedDateToYyyymmdd() {
-    return "CAST(SUBSTRING(testField, 1, 4)||SUBSTRING(testField, 6, 2)||SUBSTRING(testField, 9, 2) AS DECIMAL(8))";
+    return "CAST(REPLACE(SUBSTRING(testField, 1, 10), '-', '') AS DECIMAL(8))";
   }
 
 
@@ -892,7 +892,7 @@ public class TestH2Dialect extends AbstractSqlDialectTest {
    */
   @Override
   protected String expectedDateToYyyymmddHHmmss() {
-    return "CAST(SUBSTRING(testField, 1, 4)||SUBSTRING(testField, 6, 2)||SUBSTRING(testField, 9, 2)||SUBSTRING(testField, 12, 2)||SUBSTRING(testField, 15, 2)||SUBSTRING(testField, 18, 2) AS DECIMAL(14))";
+    return "CAST(REPLACE(REPLACE(REPLACE(SUBSTRING(testField, 1, 19), '-', ''), ' ', ''), ':', '') AS DECIMAL(14))";
   }
 
   @Override
