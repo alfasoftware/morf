@@ -17,12 +17,15 @@ package org.alfasoftware.morf.upgrade;
 
 import org.alfasoftware.morf.metadata.Column;
 import org.alfasoftware.morf.metadata.DataType;
+import org.alfasoftware.morf.metadata.Index;
 import org.alfasoftware.morf.metadata.Schema;
 import org.alfasoftware.morf.metadata.SchemaHomology;
 import org.alfasoftware.morf.metadata.SchemaHomology.ThrowingDifferenceWriter;
 import org.alfasoftware.morf.metadata.Table;
 import org.junit.Before;
 import org.junit.Test;
+
+import com.google.common.collect.ImmutableList;
 
 import static org.alfasoftware.morf.metadata.SchemaUtils.column;
 import static org.alfasoftware.morf.metadata.SchemaUtils.idColumn;
@@ -350,6 +353,32 @@ public class TestChangeColumn {
     assertTrue("Nullable should not have changed", columnSeven.isNullable());
   }
 
+
+  /**
+   * Tests that renaming a column keeps the deferred flag of the indexes rebuilt on the table.
+   */
+  @Test
+  public void testChangeColumnNameKeepsDeferredIndexFlag() {
+    Table table = table("Plum").columns(
+        idColumn(),
+        versionColumn(),
+        column("colour", DataType.STRING, 10).nullable(),
+        column("variety", DataType.STRING, 15).nullable()
+      ).indexes(
+        index("Plum_1").unique().deferred().columns("variety", "colour"),
+        index("Plum_2").columns("colour")
+      );
+
+    Schema updatedSchema = new ChangeColumn("Plum", column("variety", DataType.STRING, 15).nullable(), column("brand", DataType.STRING, 15).nullable())
+        .apply(schema(table));
+
+    Index deferredIndex = updatedSchema.getTable("Plum").indexes().get(0);
+    assertEquals("Plum_1", deferredIndex.getName());
+    assertEquals(ImmutableList.of("brand", "colour"), deferredIndex.columnNames());
+    assertTrue("Should still be deferred", deferredIndex.isDeferred());
+    assertTrue("Should still be unique", deferredIndex.isUnique());
+    assertFalse("Should still be immediate", updatedSchema.getTable("Plum").indexes().get(1).isDeferred());
+  }
 
   /**
    * Tests that changing the null status of a column works

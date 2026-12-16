@@ -1,6 +1,7 @@
 package org.alfasoftware.morf.upgrade;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -8,6 +9,8 @@ import org.alfasoftware.morf.metadata.Index;
 
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Sets;
 
 /**
  * Configuration and context bean for the {@link Upgrade} process.
@@ -43,6 +46,28 @@ public class UpgradeConfigAndContext {
    * A map of ignored indexes.
    */
   private Map<String, List<Index>> ignoredIndexes = Map.of();
+
+  /**
+   * Whether indexes declared deferred by upgrade steps are recorded as outstanding work
+   * instead of being built during the upgrade. When off, deferred declarations are built
+   * immediately; indexes already outstanding are still honoured and built.
+   */
+  private boolean deferredIndexCreationEnabled;
+
+  /**
+   * Lower-case names of indexes built during the upgrade even when declared deferred.
+   */
+  private Set<String> forceImmediateIndexes = Set.of();
+
+  /**
+   * Lower-case names of indexes deferred even when not declared deferred.
+   */
+  private Set<String> forceDeferredIndexes = Set.of();
+
+  /**
+   * Number of failed build attempts after which a deferred index is parked.
+   */
+  private int deferredIndexMaxAttempts = 3;
 
 
   /**
@@ -139,5 +164,110 @@ public class UpgradeConfigAndContext {
     } else {
       return List.of();
     }
+  }
+
+
+  /**
+   * @see #deferredIndexCreationEnabled
+   */
+  public boolean isDeferredIndexCreationEnabled() {
+    return deferredIndexCreationEnabled;
+  }
+
+
+  /**
+   * @see #deferredIndexCreationEnabled
+   */
+  public void setDeferredIndexCreationEnabled(boolean deferredIndexCreationEnabled) {
+    this.deferredIndexCreationEnabled = deferredIndexCreationEnabled;
+  }
+
+
+  /**
+   * @see #forceImmediateIndexes
+   * @return the lower-case index names
+   */
+  public Set<String> getForceImmediateIndexes() {
+    return forceImmediateIndexes;
+  }
+
+
+  /**
+   * @see #forceImmediateIndexes
+   * @param forceImmediateIndexes index names, in any case; none may be in the force-deferred list
+   */
+  public void setForceImmediateIndexes(Set<String> forceImmediateIndexes) {
+    Set<String> names = toLowerCase(forceImmediateIndexes);
+    checkNoOverlap(names, forceDeferredIndexes);
+    this.forceImmediateIndexes = names;
+  }
+
+
+  /**
+   * @param indexName an index name, in any case
+   * @return true if the index is in the force-immediate list
+   */
+  public boolean isForceImmediateIndex(String indexName) {
+    return forceImmediateIndexes.contains(indexName.toLowerCase(Locale.ROOT));
+  }
+
+
+  /**
+   * @see #forceDeferredIndexes
+   * @return the lower-case index names
+   */
+  public Set<String> getForceDeferredIndexes() {
+    return forceDeferredIndexes;
+  }
+
+
+  /**
+   * @see #forceDeferredIndexes
+   * @param forceDeferredIndexes index names, in any case; none may be in the force-immediate list
+   */
+  public void setForceDeferredIndexes(Set<String> forceDeferredIndexes) {
+    Set<String> names = toLowerCase(forceDeferredIndexes);
+    checkNoOverlap(forceImmediateIndexes, names);
+    this.forceDeferredIndexes = names;
+  }
+
+
+  /**
+   * @param indexName an index name, in any case
+   * @return true if the index is in the force-deferred list
+   */
+  public boolean isForceDeferredIndex(String indexName) {
+    return forceDeferredIndexes.contains(indexName.toLowerCase(Locale.ROOT));
+  }
+
+
+  /**
+   * @see #deferredIndexMaxAttempts
+   */
+  public int getDeferredIndexMaxAttempts() {
+    return deferredIndexMaxAttempts;
+  }
+
+
+  /**
+   * @see #deferredIndexMaxAttempts
+   * @param deferredIndexMaxAttempts at least 1
+   */
+  public void setDeferredIndexMaxAttempts(int deferredIndexMaxAttempts) {
+    Preconditions.checkArgument(deferredIndexMaxAttempts >= 1, "deferredIndexMaxAttempts must be at least 1 but was %s", deferredIndexMaxAttempts);
+    this.deferredIndexMaxAttempts = deferredIndexMaxAttempts;
+  }
+
+
+  private static Set<String> toLowerCase(Set<String> indexNames) {
+    return Preconditions.checkNotNull(indexNames).stream()
+      .map(name -> name.toLowerCase(Locale.ROOT))
+      .collect(ImmutableSet.toImmutableSet());
+  }
+
+
+  private static void checkNoOverlap(Set<String> forceImmediate, Set<String> forceDeferred) {
+    Set<String> overlap = Sets.intersection(forceImmediate, forceDeferred);
+    Preconditions.checkArgument(overlap.isEmpty(), "Indexes cannot be both force-immediate and force-deferred: %s", overlap);
   }
 }

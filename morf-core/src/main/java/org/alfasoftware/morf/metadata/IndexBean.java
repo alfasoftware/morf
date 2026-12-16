@@ -41,6 +41,11 @@ class IndexBean implements Index {
    */
   private final boolean unique;
 
+  /**
+   * Flags if the index is deferred.
+   */
+  private final boolean deferred;
+
 
   /**
    * Creates an index bean.
@@ -50,7 +55,7 @@ class IndexBean implements Index {
    * @param columnNames Column names to order the index.
    */
   IndexBean(String name, boolean unique, String... columnNames) {
-    this(name, unique, ImmutableList.copyOf(columnNames));
+    this(name, unique, false, ImmutableList.copyOf(columnNames));
   }
 
 
@@ -62,18 +67,24 @@ class IndexBean implements Index {
    * @param columnNames Column names to order the index.
    */
   IndexBean(String name, boolean unique, Iterable<String> columnNames) {
-    this(name, unique, ImmutableList.copyOf(columnNames));
+    this(name, unique, false, columnNames);
   }
 
 
   /**
-   * Internal constructor.
+   * Creates an index bean.
+   *
+   * @param name Name of the index.
+   * @param unique Whether the index is unique.
+   * @param deferred Whether the index is deferred.
+   * @param columnNames Column names to order the index.
    */
-  private IndexBean(String name, boolean unique, ImmutableList<String> columnNames) {
+  IndexBean(String name, boolean unique, boolean deferred, Iterable<String> columnNames) {
     super();
     this.name = name;
     this.unique = unique;
-    this.columnNames = columnNames;
+    this.deferred = deferred;
+    this.columnNames = ImmutableList.copyOf(columnNames);
   }
 
 
@@ -81,7 +92,7 @@ class IndexBean implements Index {
    * @param toCopy Index to copy.
    */
   IndexBean(Index toCopy) {
-    this(toCopy.getName(), toCopy.isUnique(), toCopy.columnNames());
+    this(toCopy.getName(), toCopy.isUnique(), toCopy.isDeferred(), toCopy.columnNames());
   }
 
 
@@ -107,6 +118,15 @@ class IndexBean implements Index {
   @Override
   public boolean isUnique() {
     return unique;
+  }
+
+
+  /**
+   * @see org.alfasoftware.morf.metadata.Index#isDeferred()
+   */
+  @Override
+  public boolean isDeferred() {
+    return deferred;
   }
 
 

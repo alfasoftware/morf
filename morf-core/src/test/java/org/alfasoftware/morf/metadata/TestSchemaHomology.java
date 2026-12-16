@@ -416,6 +416,18 @@ public class TestSchemaHomology {
 
 
   /**
+   * The deferred flag says when an index is built, not what it is, so homology ignores it.
+   */
+  @Test
+  public void testDeferredFlagIsIgnored() {
+    assertTrue(schemaHomology.indexesMatch(index("ABC").columns("a"), index("ABC").deferred().columns("a")));
+    assertTrue(schemaHomology.tablesMatch(
+      table("T").columns(column("a", DataType.STRING, 10)).indexes(index("T_1").unique().columns("a")),
+      table("T").columns(column("a", DataType.STRING, 10)).indexes(index("T_1").unique().deferred().columns("a"))));
+  }
+
+
+  /**
    * Check that the default value on a column is considered as part of the comparison
    */
   @Test

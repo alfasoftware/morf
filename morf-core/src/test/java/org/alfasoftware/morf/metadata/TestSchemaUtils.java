@@ -15,7 +15,9 @@
 
 package org.alfasoftware.morf.metadata;
 
+import static org.alfasoftware.morf.metadata.SchemaUtils.column;
 import static org.alfasoftware.morf.metadata.SchemaUtils.copy;
+import static org.alfasoftware.morf.metadata.SchemaUtils.index;
 import static org.alfasoftware.morf.metadata.SchemaUtils.table;
 import static org.alfasoftware.morf.sql.SqlUtils.select;
 import static org.junit.Assert.assertEquals;
@@ -94,6 +96,59 @@ public class TestSchemaUtils {
     assertFalse(schema.tables().stream().anyMatch(t -> Objects.equals(t.getName(), excludePrefix)));
     assertFalse(schema.views().stream().anyMatch(t -> Objects.equals(t.getName(), excludeMatch)));
     assertFalse(schema.sequences().stream().anyMatch(t -> Objects.equals(t.getName(), exlcudeSequenceMatch)));
+  }
+
+
+  /**
+   * An index is built immediately unless it is declared deferred.
+   */
+  @Test
+  public void testIndexIsNotDeferredByDefault() {
+    assertFalse(index("Idx_1").columns("a").isDeferred());
+    assertFalse(index("Idx_1").unique().columns("a").isDeferred());
+  }
+
+
+  /**
+   * The deferred flag survives the other builder calls, whatever their order.
+   */
+  @Test
+  public void testDeferredFlagSurvivesOtherBuilderCalls() {
+    Index deferredFirst = index("Idx_1").deferred().unique().columns("a", "b");
+    Index deferredLast = index("Idx_1").columns("a", "b").unique().deferred();
+    Index deferredIterableColumns = index("Idx_1").deferred().columns(ImmutableList.of("a", "b"));
+
+    for (Index index : ImmutableList.of(deferredFirst, deferredLast)) {
+      assertTrue(index.isDeferred());
+      assertTrue(index.isUnique());
+      assertEquals(ImmutableList.of("a", "b"), index.columnNames());
+    }
+    assertTrue(deferredIterableColumns.isDeferred());
+    assertFalse(deferredIterableColumns.isUnique());
+    assertEquals(ImmutableList.of("a", "b"), deferredIterableColumns.columnNames());
+  }
+
+
+  /**
+   * Copies of an index, and of a table holding it, keep the deferred flag.
+   */
+  @Test
+  public void testCopiesKeepDeferredFlag() {
+    Index deferred = index("Idx_1").deferred().columns("a");
+
+    assertTrue(copy(deferred).isDeferred());
+    assertTrue(copy(table("T").columns(column("a", DataType.STRING, 10)).indexes(deferred)).indexes().get(0).isDeferred());
+    assertFalse(copy(index("Idx_2").columns("a")).isDeferred());
+  }
+
+
+  /**
+   * toString marks deferred indexes and is unchanged for the others.
+   */
+  @Test
+  public void testIndexToString() {
+    assertEquals("Index-Idx_1-unique-a,b", index("Idx_1").unique().columns("a", "b").toString());
+    assertEquals("Index-Idx_1--a-deferred", index("Idx_1").deferred().columns("a").toString());
   }
 
 

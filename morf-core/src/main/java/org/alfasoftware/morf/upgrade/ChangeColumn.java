@@ -31,6 +31,7 @@ import org.alfasoftware.morf.metadata.Schema;
 import org.alfasoftware.morf.metadata.SchemaHomology;
 import org.alfasoftware.morf.metadata.SchemaHomology.CollectingDifferenceWriter;
 import org.alfasoftware.morf.metadata.SchemaUtils;
+import org.alfasoftware.morf.metadata.SchemaUtils.IndexBuilder;
 import org.alfasoftware.morf.metadata.Table;
 import org.alfasoftware.morf.upgrade.adapt.AlteredTable;
 import org.alfasoftware.morf.upgrade.adapt.TableOverrideSchema;
@@ -153,12 +154,11 @@ public class ChangeColumn implements SchemaChange {
         List<String> columnNames = index.columnNames().stream()
                 .map(col -> col.equalsIgnoreCase(columnStartPoint.getName())? columnEndPoint.getName(): col)
                 .collect(Collectors.toList());
-        if(index.isUnique()) {
-          newIndexDefinitions.add(SchemaUtils.index(index.getName()).unique().columns(columnNames));
+        IndexBuilder rebuilt = SchemaUtils.index(index.getName()).columns(columnNames);
+        if (index.isUnique()) {
+          rebuilt = rebuilt.unique();
         }
-        else {
-          newIndexDefinitions.add(SchemaUtils.index(index.getName()).columns(columnNames));
-        }
+        newIndexDefinitions.add(index.isDeferred() ? rebuilt.deferred() : rebuilt);
       }
       return new TableOverrideSchema(schema, new AlteredTable(original, columns, List.of(columnEndPoint), indexNames, newIndexDefinitions));
     }

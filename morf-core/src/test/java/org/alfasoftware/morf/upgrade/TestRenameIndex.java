@@ -137,6 +137,22 @@ public class TestRenameIndex {
 
 
   /**
+   * Tests that renaming a deferred index keeps it deferred.
+   */
+  @Test
+  public void testRenameDeferredIndexKeepsDeferredFlag() {
+    Schema testSchema = schema(table("Apple")
+      .columns(column("pips", DataType.STRING, 10).nullable())
+      .indexes(index("Apple_1").unique().deferred().columns("pips")));
+
+    Index renamed = new RenameIndex("Apple", "Apple_1", "Apple_2").apply(testSchema).getTable("Apple").indexes().get(0);
+
+    assertEquals("Apple_2", renamed.getName());
+    assertTrue("Should still be deferred", renamed.isDeferred());
+    assertTrue("Should still be unique", renamed.isUnique());
+  }
+
+  /**
    * Tests that a task to rename an index appears unapplied when the table isn't
    * present.
    */

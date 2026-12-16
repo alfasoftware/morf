@@ -615,6 +615,15 @@ public final class SchemaUtils {
      * @return this, for method chaining.
      */
     public IndexBuilder unique();
+
+
+    /**
+     * Mark this index as deferred: an upgrade step that adds it records it as
+     * outstanding work instead of building it, if the upgrade configuration allows.
+     *
+     * @return this, for method chaining.
+     */
+    public IndexBuilder deferred();
   }
 
 
@@ -780,8 +789,8 @@ public final class SchemaUtils {
     }
 
 
-    private IndexBuilderImpl(String name, boolean unique, Iterable<String> columnNames) {
-      super(name, unique, columnNames);
+    private IndexBuilderImpl(String name, boolean unique, boolean deferred, Iterable<String> columnNames) {
+      super(name, unique, deferred, columnNames);
     }
 
 
@@ -790,7 +799,7 @@ public final class SchemaUtils {
      */
     @Override
     public IndexBuilder columns(String... columnNames) {
-      return new IndexBuilderImpl(getName(), isUnique(), Arrays.asList(columnNames));
+      return new IndexBuilderImpl(getName(), isUnique(), isDeferred(), Arrays.asList(columnNames));
     }
 
 
@@ -799,7 +808,7 @@ public final class SchemaUtils {
      */
     @Override
     public IndexBuilder columns(Iterable<String> columnNames) {
-      return new IndexBuilderImpl(getName(), isUnique(), columnNames);
+      return new IndexBuilderImpl(getName(), isUnique(), isDeferred(), columnNames);
     }
 
 
@@ -808,7 +817,16 @@ public final class SchemaUtils {
      */
     @Override
     public IndexBuilder unique() {
-      return new IndexBuilderImpl(getName(), true, columnNames());
+      return new IndexBuilderImpl(getName(), true, isDeferred(), columnNames());
+    }
+
+
+    /**
+     * @see org.alfasoftware.morf.metadata.SchemaUtils.IndexBuilder#deferred()
+     */
+    @Override
+    public IndexBuilder deferred() {
+      return new IndexBuilderImpl(getName(), isUnique(), true, columnNames());
     }
 
 
