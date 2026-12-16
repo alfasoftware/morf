@@ -141,12 +141,16 @@ public class TestRenameIndex {
    */
   @Test
   public void testRenameDeferredIndexKeepsDeferredFlag() {
+    // given
     Schema testSchema = schema(table("Apple")
       .columns(column("pips", DataType.STRING, 10).nullable())
       .indexes(index("Apple_1").unique().deferred().columns("pips")));
 
-    Index renamed = new RenameIndex("Apple", "Apple_1", "Apple_2").apply(testSchema).getTable("Apple").indexes().get(0);
+    // when
+    Schema updatedSchema = new RenameIndex("Apple", "Apple_1", "Apple_2").apply(testSchema);
 
+    // then
+    Index renamed = updatedSchema.getTable("Apple").indexes().get(0);
     assertEquals("Apple_2", renamed.getName());
     assertTrue("Should still be deferred", renamed.isDeferred());
     assertTrue("Should still be unique", renamed.isUnique());

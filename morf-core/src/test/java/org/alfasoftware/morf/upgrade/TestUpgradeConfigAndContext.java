@@ -31,18 +31,34 @@ import org.junit.Test;
  */
 public class TestUpgradeConfigAndContext {
 
-  private final UpgradeConfigAndContext config = new UpgradeConfigAndContext();
-
-
   /**
    * The feature is off until an adopter switches it on.
    */
   @Test
   public void testDeferredIndexCreationDisabledByDefault() {
-    assertFalse(config.isDeferredIndexCreationEnabled());
+    // given
+    UpgradeConfigAndContext config = new UpgradeConfigAndContext();
 
+    // when
+    boolean enabled = config.isDeferredIndexCreationEnabled();
+
+    // then
+    assertFalse(enabled);
+  }
+
+
+  /**
+   * The feature can be switched on.
+   */
+  @Test
+  public void testDeferredIndexCreationCanBeEnabled() {
+    // given
+    UpgradeConfigAndContext config = new UpgradeConfigAndContext();
+
+    // when
     config.setDeferredIndexCreationEnabled(true);
 
+    // then
     assertTrue(config.isDeferredIndexCreationEnabled());
   }
 
@@ -52,10 +68,18 @@ public class TestUpgradeConfigAndContext {
    */
   @Test
   public void testForceListsEmptyByDefault() {
+    // given
+    UpgradeConfigAndContext config = new UpgradeConfigAndContext();
+
+    // when
+    boolean forcedImmediate = config.isForceImmediateIndex("Idx_1");
+    boolean forcedDeferred = config.isForceDeferredIndex("Idx_1");
+
+    // then
+    assertFalse(forcedImmediate);
+    assertFalse(forcedDeferred);
     assertTrue(config.getForceImmediateIndexes().isEmpty());
     assertTrue(config.getForceDeferredIndexes().isEmpty());
-    assertFalse(config.isForceImmediateIndex("Idx_1"));
-    assertFalse(config.isForceDeferredIndex("Idx_1"));
   }
 
 
@@ -64,12 +88,17 @@ public class TestUpgradeConfigAndContext {
    */
   @Test
   public void testForceImmediateIsCaseInsensitive() {
-    config.setForceImmediateIndexes(Set.of("Agreement_Search_1"));
+    // given
+    UpgradeConfigAndContext config = new UpgradeConfigAndContext();
 
-    assertTrue(config.isForceImmediateIndex("AGREEMENT_SEARCH_1"));
-    assertTrue(config.isForceImmediateIndex("agreement_search_1"));
-    assertFalse(config.isForceImmediateIndex("Agreement_Search_2"));
-    assertFalse(config.isForceDeferredIndex("Agreement_Search_1"));
+    // when
+    config.setForceImmediateIndexes(Set.of("Customer_Search_1"));
+
+    // then
+    assertTrue(config.isForceImmediateIndex("CUSTOMER_SEARCH_1"));
+    assertTrue(config.isForceImmediateIndex("customer_search_1"));
+    assertFalse(config.isForceImmediateIndex("Customer_Search_2"));
+    assertFalse(config.isForceDeferredIndex("Customer_Search_1"));
   }
 
 
@@ -78,27 +107,51 @@ public class TestUpgradeConfigAndContext {
    */
   @Test
   public void testForceDeferredIsCaseInsensitive() {
-    config.setForceDeferredIndexes(Set.of("Agreement_Search_1"));
+    // given
+    UpgradeConfigAndContext config = new UpgradeConfigAndContext();
 
-    assertTrue(config.isForceDeferredIndex("AGREEMENT_SEARCH_1"));
-    assertFalse(config.isForceDeferredIndex("Agreement_Search_2"));
-    assertFalse(config.isForceImmediateIndex("Agreement_Search_1"));
+    // when
+    config.setForceDeferredIndexes(Set.of("Customer_Search_1"));
+
+    // then
+    assertTrue(config.isForceDeferredIndex("CUSTOMER_SEARCH_1"));
+    assertFalse(config.isForceDeferredIndex("Customer_Search_2"));
+    assertFalse(config.isForceImmediateIndex("Customer_Search_1"));
   }
 
 
   /**
-   * An index cannot be forced both ways, whichever list is set first, and a rejected list leaves the settings unchanged.
+   * A force-deferred list that overlaps the force-immediate list is rejected when it is set, and leaves the settings unchanged.
    */
   @Test
-  public void testForceListsMayNotOverlap() {
+  public void testForceDeferredOverlappingForceImmediateRejected() {
+    // given
+    UpgradeConfigAndContext config = new UpgradeConfigAndContext();
     config.setForceImmediateIndexes(Set.of("Idx_1", "Idx_2"));
-    assertThrows(IllegalArgumentException.class, () -> config.setForceDeferredIndexes(Set.of("IDX_2", "Idx_3")));
-    assertTrue(config.getForceDeferredIndexes().isEmpty());
 
-    UpgradeConfigAndContext other = new UpgradeConfigAndContext();
-    other.setForceDeferredIndexes(Set.of("Idx_1"));
-    assertThrows(IllegalArgumentException.class, () -> other.setForceImmediateIndexes(Set.of("idx_1")));
-    assertTrue(other.getForceImmediateIndexes().isEmpty());
+    // when
+    IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> config.setForceDeferredIndexes(Set.of("IDX_2", "Idx_3")));
+
+    // then
+    assertTrue(e.getMessage(), e.getMessage().contains("idx_2"));
+    assertTrue(config.getForceDeferredIndexes().isEmpty());
+  }
+
+
+  /**
+   * A force-immediate list that overlaps the force-deferred list is rejected when it is set, and leaves the settings unchanged.
+   */
+  @Test
+  public void testForceImmediateOverlappingForceDeferredRejected() {
+    // given
+    UpgradeConfigAndContext config = new UpgradeConfigAndContext();
+    config.setForceDeferredIndexes(Set.of("Idx_1"));
+
+    // when
+    assertThrows(IllegalArgumentException.class, () -> config.setForceImmediateIndexes(Set.of("idx_1")));
+
+    // then
+    assertTrue(config.getForceImmediateIndexes().isEmpty());
   }
 
 
@@ -107,22 +160,59 @@ public class TestUpgradeConfigAndContext {
    */
   @Test
   public void testForceListsRejectNull() {
+    // given
+    UpgradeConfigAndContext config = new UpgradeConfigAndContext();
+
+    // when / then
     assertThrows(NullPointerException.class, () -> config.setForceImmediateIndexes(null));
     assertThrows(NullPointerException.class, () -> config.setForceDeferredIndexes(null));
   }
 
 
   /**
-   * A failing index build is attempted three times by default before it is parked; the limit must be at least one.
+   * A failing index build is attempted three times by default before it is parked.
    */
   @Test
-  public void testDeferredIndexMaxAttempts() {
-    assertEquals(3, config.getDeferredIndexMaxAttempts());
+  public void testDeferredIndexMaxAttemptsDefaultsToThree() {
+    // given
+    UpgradeConfigAndContext config = new UpgradeConfigAndContext();
 
+    // when
+    int maxAttempts = config.getDeferredIndexMaxAttempts();
+
+    // then
+    assertEquals(3, maxAttempts);
+  }
+
+
+  /**
+   * The number of attempts can be changed.
+   */
+  @Test
+  public void testDeferredIndexMaxAttemptsCanBeSet() {
+    // given
+    UpgradeConfigAndContext config = new UpgradeConfigAndContext();
+
+    // when
     config.setDeferredIndexMaxAttempts(1);
-    assertEquals(1, config.getDeferredIndexMaxAttempts());
 
-    assertThrows(IllegalArgumentException.class, () -> config.setDeferredIndexMaxAttempts(0));
+    // then
     assertEquals(1, config.getDeferredIndexMaxAttempts());
+  }
+
+
+  /**
+   * The number of attempts must be at least one; an invalid value is rejected when it is set.
+   */
+  @Test
+  public void testDeferredIndexMaxAttemptsBelowOneRejected() {
+    // given
+    UpgradeConfigAndContext config = new UpgradeConfigAndContext();
+
+    // when
+    assertThrows(IllegalArgumentException.class, () -> config.setDeferredIndexMaxAttempts(0));
+
+    // then
+    assertEquals(3, config.getDeferredIndexMaxAttempts());
   }
 }

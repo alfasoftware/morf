@@ -359,6 +359,7 @@ public class TestChangeColumn {
    */
   @Test
   public void testChangeColumnNameKeepsDeferredIndexFlag() {
+    // given
     Table table = table("Plum").columns(
         idColumn(),
         versionColumn(),
@@ -369,9 +370,12 @@ public class TestChangeColumn {
         index("Plum_2").columns("colour")
       );
 
-    Schema updatedSchema = new ChangeColumn("Plum", column("variety", DataType.STRING, 15).nullable(), column("brand", DataType.STRING, 15).nullable())
-        .apply(schema(table));
+    ChangeColumn changeColumn = new ChangeColumn("Plum", column("variety", DataType.STRING, 15).nullable(), column("brand", DataType.STRING, 15).nullable());
 
+    // when
+    Schema updatedSchema = changeColumn.apply(schema(table));
+
+    // then
     Index deferredIndex = updatedSchema.getTable("Plum").indexes().get(0);
     assertEquals("Plum_1", deferredIndex.getName());
     assertEquals(ImmutableList.of("brand", "colour"), deferredIndex.columnNames());

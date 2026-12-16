@@ -67,7 +67,7 @@ class IndexBean implements Index {
    * @param columnNames Column names to order the index.
    */
   IndexBean(String name, boolean unique, Iterable<String> columnNames) {
-    this(name, unique, false, columnNames);
+    this(name, unique, false, ImmutableList.copyOf(columnNames));
   }
 
 
@@ -79,12 +79,12 @@ class IndexBean implements Index {
    * @param deferred Whether the index is deferred.
    * @param columnNames Column names to order the index.
    */
-  IndexBean(String name, boolean unique, boolean deferred, Iterable<String> columnNames) {
+  IndexBean(String name, boolean unique, boolean deferred, ImmutableList<String> columnNames) {
     super();
     this.name = name;
     this.unique = unique;
     this.deferred = deferred;
-    this.columnNames = ImmutableList.copyOf(columnNames);
+    this.columnNames = columnNames;
   }
 
 
@@ -92,7 +92,7 @@ class IndexBean implements Index {
    * @param toCopy Index to copy.
    */
   IndexBean(Index toCopy) {
-    this(toCopy.getName(), toCopy.isUnique(), toCopy.isDeferred(), toCopy.columnNames());
+    this(toCopy.getName(), toCopy.isUnique(), toCopy.isDeferred(), ImmutableList.copyOf(toCopy.columnNames()));
   }
 
 

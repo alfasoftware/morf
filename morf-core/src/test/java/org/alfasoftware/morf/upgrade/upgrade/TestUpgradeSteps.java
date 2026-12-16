@@ -1,17 +1,28 @@
 package org.alfasoftware.morf.upgrade.upgrade;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 
+import java.util.List;
+
+import org.alfasoftware.morf.metadata.SchemaHomology;
+import org.alfasoftware.morf.metadata.SchemaHomology.ThrowingDifferenceWriter;
+import org.alfasoftware.morf.metadata.Table;
 import org.alfasoftware.morf.upgrade.DataEditor;
 import org.alfasoftware.morf.upgrade.SchemaEditor;
+import org.alfasoftware.morf.upgrade.UpgradeGraph;
 import org.alfasoftware.morf.upgrade.UpgradeStep;
+import org.alfasoftware.morf.upgrade.db.DatabaseUpgradeTableContribution;
 import org.junit.Test;
+import org.mockito.ArgumentCaptor;
 
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 public class TestUpgradeSteps {
 
@@ -41,6 +52,39 @@ public class TestUpgradeSteps {
         DataEditor dataEditor = mock(DataEditor.class);
         upgradeStep.execute(schema, dataEditor);
         verifyNoInteractions(schema);
+    }
+
+    @Test
+    public void testCreateDeferredIndexes() {
+        // given
+        CreateDeferredIndexes upgradeStep = new CreateDeferredIndexes();
+        SchemaEditor schema = mock(SchemaEditor.class);
+        DataEditor dataEditor = mock(DataEditor.class);
+
+        // when
+        upgradeStep.execute(schema, dataEditor);
+
+        // then
+        testUpgradeStep(upgradeStep);
+        assertEquals("MORF-141", upgradeStep.getJiraId());
+        assertTrue(UpgradeSteps.LIST.contains(CreateDeferredIndexes.class));
+        ArgumentCaptor<Table> table = ArgumentCaptor.forClass(Table.class);
+        verify(schema).addTable(table.capture());
+        verifyNoMoreInteractions(schema);
+        verifyNoInteractions(dataEditor);
+        assertTrue(new SchemaHomology(new ThrowingDifferenceWriter()).tablesMatch(DatabaseUpgradeTableContribution.deferredIndexesTable(), table.getValue()));
+    }
+
+    @Test
+    public void testStepsFormAValidUpgradeGraph() {
+        // given
+        List<Class<? extends UpgradeStep>> steps = UpgradeSteps.LIST;
+
+        // when
+        UpgradeGraph graph = new UpgradeGraph(steps);
+
+        // then
+        assertEquals(steps.size(), graph.orderedSteps().size());
     }
 
 }

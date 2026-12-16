@@ -790,7 +790,7 @@ public final class SchemaUtils {
 
 
     private IndexBuilderImpl(String name, boolean unique, boolean deferred, Iterable<String> columnNames) {
-      super(name, unique, deferred, columnNames);
+      super(name, unique, deferred, ImmutableList.copyOf(columnNames));
     }
 
 

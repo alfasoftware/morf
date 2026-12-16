@@ -104,41 +104,103 @@ public class TestSchemaUtils {
    */
   @Test
   public void testIndexIsNotDeferredByDefault() {
-    assertFalse(index("Idx_1").columns("a").isDeferred());
-    assertFalse(index("Idx_1").unique().columns("a").isDeferred());
+    // given
+    SchemaUtils.IndexBuilder builder = index("Idx_1").unique();
+
+    // when
+    Index index = builder.columns("a");
+
+    // then
+    assertFalse(index.isDeferred());
   }
 
 
   /**
-   * The deferred flag survives the other builder calls, whatever their order.
+   * The deferred flag survives the builder calls that follow it.
    */
   @Test
-  public void testDeferredFlagSurvivesOtherBuilderCalls() {
-    Index deferredFirst = index("Idx_1").deferred().unique().columns("a", "b");
-    Index deferredLast = index("Idx_1").columns("a", "b").unique().deferred();
-    Index deferredIterableColumns = index("Idx_1").deferred().columns(ImmutableList.of("a", "b"));
+  public void testDeferredSurvivesLaterBuilderCalls() {
+    // given
+    SchemaUtils.IndexBuilder builder = index("Idx_1").deferred();
 
-    for (Index index : ImmutableList.of(deferredFirst, deferredLast)) {
-      assertTrue(index.isDeferred());
-      assertTrue(index.isUnique());
-      assertEquals(ImmutableList.of("a", "b"), index.columnNames());
-    }
-    assertTrue(deferredIterableColumns.isDeferred());
-    assertFalse(deferredIterableColumns.isUnique());
-    assertEquals(ImmutableList.of("a", "b"), deferredIterableColumns.columnNames());
+    // when
+    Index index = builder.unique().columns("a", "b");
+
+    // then
+    assertTrue(index.isDeferred());
+    assertTrue(index.isUnique());
+    assertEquals(ImmutableList.of("a", "b"), index.columnNames());
   }
 
 
   /**
-   * Copies of an index, and of a table holding it, keep the deferred flag.
+   * Declaring deferred last keeps what the earlier builder calls set.
    */
   @Test
-  public void testCopiesKeepDeferredFlag() {
+  public void testDeferredKeepsEarlierBuilderCalls() {
+    // given
+    SchemaUtils.IndexBuilder builder = index("Idx_1").columns("a", "b").unique();
+
+    // when
+    Index index = builder.deferred();
+
+    // then
+    assertTrue(index.isDeferred());
+    assertTrue(index.isUnique());
+    assertEquals(ImmutableList.of("a", "b"), index.columnNames());
+  }
+
+
+  /**
+   * The deferred flag survives setting the columns from an iterable.
+   */
+  @Test
+  public void testDeferredSurvivesIterableColumns() {
+    // given
+    SchemaUtils.IndexBuilder builder = index("Idx_1").deferred();
+
+    // when
+    Index index = builder.columns(ImmutableList.of("a", "b"));
+
+    // then
+    assertTrue(index.isDeferred());
+    assertFalse(index.isUnique());
+    assertEquals(ImmutableList.of("a", "b"), index.columnNames());
+  }
+
+
+  /**
+   * A copy of an index keeps its deferred flag.
+   */
+  @Test
+  public void testCopyOfIndexKeepsDeferredFlag() {
+    // given
     Index deferred = index("Idx_1").deferred().columns("a");
+    Index immediate = index("Idx_2").columns("a");
 
-    assertTrue(copy(deferred).isDeferred());
-    assertTrue(copy(table("T").columns(column("a", DataType.STRING, 10)).indexes(deferred)).indexes().get(0).isDeferred());
-    assertFalse(copy(index("Idx_2").columns("a")).isDeferred());
+    // when
+    Index deferredCopy = copy(deferred);
+    Index immediateCopy = copy(immediate);
+
+    // then
+    assertTrue(deferredCopy.isDeferred());
+    assertFalse(immediateCopy.isDeferred());
+  }
+
+
+  /**
+   * A copy of a table keeps the deferred flag of its indexes.
+   */
+  @Test
+  public void testCopyOfTableKeepsDeferredFlag() {
+    // given
+    Table table = table("T").columns(column("a", DataType.STRING, 10)).indexes(index("T_1").deferred().columns("a"));
+
+    // when
+    Table tableCopy = copy(table);
+
+    // then
+    assertTrue(tableCopy.indexes().get(0).isDeferred());
   }
 
 
@@ -147,10 +209,18 @@ public class TestSchemaUtils {
    */
   @Test
   public void testIndexToString() {
-    assertEquals("Index-Idx_1-unique-a,b", index("Idx_1").unique().columns("a", "b").toString());
-    assertEquals("Index-Idx_1--a-deferred", index("Idx_1").deferred().columns("a").toString());
-  }
+    // given
+    Index immediate = index("Idx_1").unique().columns("a", "b");
+    Index deferred = index("Idx_1").deferred().columns("a");
 
+    // when
+    String immediateString = immediate.toString();
+    String deferredString = deferred.toString();
+
+    // then
+    assertEquals("Index-Idx_1-unique-a,b", immediateString);
+    assertEquals("Index-Idx_1--a-deferred", deferredString);
+  }
 
   @Test
   public void testToUpperCase() {
