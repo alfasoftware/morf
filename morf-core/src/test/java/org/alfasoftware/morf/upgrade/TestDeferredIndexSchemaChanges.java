@@ -76,8 +76,12 @@ public class TestDeferredIndexSchemaChanges {
   private final SqlDialect dialect = mock(SqlDialect.class);
   private final SqlStatementWriter writer = mock(SqlStatementWriter.class);
   private final DeferredIndexSession session = new DeferredIndexSession();
+  private final DeferredIndexFixtures fixtures = new DeferredIndexFixtures();
 
 
+  /**
+   * The dialect supports deferred index creation unless a test says otherwise.
+   */
   @Before
   public void setUp() {
     when(dialect.supportsDeferredIndexCreation()).thenReturn(true);
@@ -493,28 +497,43 @@ public class TestDeferredIndexSchemaChanges {
   }
 
 
+  /**
+   * @return an upgrader starting from the schema, with the test's session.
+   */
   private InlineTableUpgrader upgrader(Schema schema) {
     return new InlineTableUpgrader(schema, config, dialect, writer, SqlDialect.IdTable.withDeterministicName("idTable"), session);
   }
 
 
-  private static Table customer() {
+  /**
+   * @return the Customer table with a built index, Customer_1, and an outstanding deferred one, Customer_2.
+   */
+  private Table customer() {
     return table("Customer")
       .columns(idColumn(), versionColumn(), SURNAME, POSTCODE)
       .indexes(index("Customer_1").columns("surname"), index("Customer_2").deferred().columns("postcode"));
   }
 
 
-  private static Schema schemaWith(Table table) {
+  /**
+   * @return a schema with the registry table and the given table.
+   */
+  private Schema schemaWith(Table table) {
     return schema(deferredIndexesTable(), table);
   }
 
 
-  private static DeferredIndex outstandingRow(String indexName, String... columns) {
-    return DeferredIndexFixtures.outstanding("Customer", indexName, columns);
+  /**
+   * @return a registry row for an outstanding index on Customer.
+   */
+  private DeferredIndex outstandingRow(String indexName, String... columns) {
+    return fixtures.outstanding("Customer", indexName, columns);
   }
 
 
+  /**
+   * @return the registry DML the visitor generated, as text.
+   */
   private List<String> registryDml() {
     ArgumentCaptor<Statement> statements = ArgumentCaptor.forClass(Statement.class);
     verify(dialect, atLeast(0)).convertStatementToSQL(statements.capture(), any(Schema.class), any(Table.class));
@@ -522,12 +541,18 @@ public class TestDeferredIndexSchemaChanges {
   }
 
 
-  private static Index indexNamed(String name, String... columns) {
+  /**
+   * @return a matcher for an index with the name and columns.
+   */
+  private Index indexNamed(String name, String... columns) {
     return argThat(index -> index != null && index.getName().equals(name) && index.columnNames().equals(List.of(columns)));
   }
 
 
-  private static List<String> indexNames(Table table) {
+  /**
+   * @return the names of the indexes of the table.
+   */
+  private List<String> indexNames(Table table) {
     return table.indexes().stream().map(Index::getName).collect(Collectors.toList());
   }
 }

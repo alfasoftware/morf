@@ -54,6 +54,9 @@ public class TestUpgradeSteps {
         verifyNoInteractions(schema);
     }
 
+    /**
+     * The step creates the DeferredIndexes table as Morf defines it, is listed, and touches no data.
+     */
     @Test
     public void testCreateDeferredIndexes() {
         // given
@@ -75,6 +78,9 @@ public class TestUpgradeSteps {
         assertTrue(new SchemaHomology(new ThrowingDifferenceWriter()).tablesMatch(DatabaseUpgradeTableContribution.deferredIndexesTable(), table.getValue()));
     }
 
+    /**
+     * Morf's own steps, including the new one, have valid and distinct sequences and versions.
+     */
     @Test
     public void testStepsFormAValidUpgradeGraph() {
         // given

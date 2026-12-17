@@ -71,7 +71,7 @@ final class DeferredIndexRegistrationPolicy {
    * @return true if the index is recorded as outstanding instead of being built: it is deferred, the dialect supports
    *     deferred creation and the DeferredIndexes table exists at this point of the upgrade.
    */
-  static boolean canDefer(Index resolved, SqlDialect sqlDialect, Schema currentSchema) {
+  boolean canDefer(Index resolved, SqlDialect sqlDialect, Schema currentSchema) {
     return sqlDialect.supportsDeferredIndexCreation()
         && currentSchema.tableExists(DatabaseUpgradeTableContribution.DEFERRED_INDEXES_NAME)
         && resolved.isDeferred();

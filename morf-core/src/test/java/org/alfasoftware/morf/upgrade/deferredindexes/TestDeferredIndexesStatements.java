@@ -30,6 +30,9 @@ import com.google.common.base.Strings;
  */
 public class TestDeferredIndexesStatements {
 
+  private final DeferredIndexesStatements statements = new DeferredIndexesStatements();
+
+
   /**
    * A message that fits the column is kept as it is.
    */
@@ -39,7 +42,7 @@ public class TestDeferredIndexesStatements {
     String message = "lock timeout";
 
     // when
-    String stored = DeferredIndexesStatements.truncateError(message);
+    String stored = statements.truncateError(message);
 
     // then
     assertEquals(message, stored);
@@ -55,7 +58,7 @@ public class TestDeferredIndexesStatements {
     String message = Strings.repeat("x", 2500);
 
     // when
-    String stored = DeferredIndexesStatements.truncateError(message);
+    String stored = statements.truncateError(message);
 
     // then
     assertEquals(DeferredIndexesStatements.LAST_ERROR_WIDTH, stored.length());
@@ -68,10 +71,10 @@ public class TestDeferredIndexesStatements {
   @Test
   public void testCutDoesNotSplitSurrogatePair() {
     // given
-    String message = Strings.repeat("x", DeferredIndexesStatements.LAST_ERROR_WIDTH - 1) + "😀" + "tail";
+    String message = Strings.repeat("x", DeferredIndexesStatements.LAST_ERROR_WIDTH - 1) + "\uD83D\uDE00" + "tail";
 
     // when
-    String stored = DeferredIndexesStatements.truncateError(message);
+    String stored = statements.truncateError(message);
 
     // then
     assertEquals(Strings.repeat("x", DeferredIndexesStatements.LAST_ERROR_WIDTH - 1), stored);
@@ -87,7 +90,7 @@ public class TestDeferredIndexesStatements {
     String message = null;
 
     // when
-    String stored = DeferredIndexesStatements.truncateError(message);
+    String stored = statements.truncateError(message);
 
     // then
     assertNull(stored);

@@ -162,7 +162,7 @@ public class TestDeferredIndexRegistrationPolicy {
     Schema schema = schema(deferredIndexesTable(), table("Customer"));
 
     // when
-    boolean canDefer = DeferredIndexRegistrationPolicy.canDefer(resolved, dialect(true), schema);
+    boolean canDefer = new DeferredIndexRegistrationPolicy(config).canDefer(resolved, dialect(true), schema);
 
     // then
     assertTrue(canDefer);
@@ -179,7 +179,7 @@ public class TestDeferredIndexRegistrationPolicy {
     Schema schema = schema(deferredIndexesTable(), table("Customer"));
 
     // when
-    boolean canDefer = DeferredIndexRegistrationPolicy.canDefer(resolved, dialect(false), schema);
+    boolean canDefer = new DeferredIndexRegistrationPolicy(config).canDefer(resolved, dialect(false), schema);
 
     // then
     assertFalse(canDefer);
@@ -196,7 +196,7 @@ public class TestDeferredIndexRegistrationPolicy {
     Schema schema = schema(table("Customer"));
 
     // when
-    boolean canDefer = DeferredIndexRegistrationPolicy.canDefer(resolved, dialect(true), schema);
+    boolean canDefer = new DeferredIndexRegistrationPolicy(config).canDefer(resolved, dialect(true), schema);
 
     // then
     assertFalse(canDefer);
@@ -213,14 +213,17 @@ public class TestDeferredIndexRegistrationPolicy {
     Schema schema = schema(deferredIndexesTable(), table("Customer"));
 
     // when
-    boolean canDefer = DeferredIndexRegistrationPolicy.canDefer(resolved, dialect(true), schema);
+    boolean canDefer = new DeferredIndexRegistrationPolicy(config).canDefer(resolved, dialect(true), schema);
 
     // then
     assertFalse(canDefer);
   }
 
 
-  private static SqlDialect dialect(boolean supportsDeferredIndexCreation) {
+  /**
+   * @return a dialect that does or does not support deferred index creation.
+   */
+  private SqlDialect dialect(boolean supportsDeferredIndexCreation) {
     SqlDialect dialect = mock(SqlDialect.class);
     when(dialect.supportsDeferredIndexCreation()).thenReturn(supportsDeferredIndexCreation);
     return dialect;

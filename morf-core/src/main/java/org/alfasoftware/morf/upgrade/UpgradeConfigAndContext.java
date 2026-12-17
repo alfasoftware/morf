@@ -259,14 +259,20 @@ public class UpgradeConfigAndContext {
   }
 
 
-  private static Set<String> toLowerCase(Set<String> indexNames) {
+  /**
+   * @return the index names in lower case; the set must not be null.
+   */
+  private Set<String> toLowerCase(Set<String> indexNames) {
     return Preconditions.checkNotNull(indexNames).stream()
       .map(name -> name.toLowerCase(Locale.ROOT))
       .collect(ImmutableSet.toImmutableSet());
   }
 
 
-  private static void checkNoOverlap(Set<String> forceImmediate, Set<String> forceDeferred) {
+  /**
+   * Rejects an index that is both forced immediate and forced deferred.
+   */
+  private void checkNoOverlap(Set<String> forceImmediate, Set<String> forceDeferred) {
     Set<String> overlap = Sets.intersection(forceImmediate, forceDeferred);
     Preconditions.checkArgument(overlap.isEmpty(), "Indexes cannot be both force-immediate and force-deferred: %s", overlap);
   }

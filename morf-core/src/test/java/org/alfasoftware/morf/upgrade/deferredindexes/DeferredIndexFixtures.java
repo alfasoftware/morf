@@ -24,17 +24,13 @@ import java.util.List;
  */
 public final class DeferredIndexFixtures {
 
-  private DeferredIndexFixtures() {
-  }
-
-
   /**
    * @param tableName the table.
    * @param indexName the index.
    * @param columnNames the indexed columns.
    * @return a PENDING, non-unique row with no attempts.
    */
-  public static DeferredIndex outstanding(String tableName, String indexName, String... columnNames) {
+  public DeferredIndex outstanding(String tableName, String indexName, String... columnNames) {
     return new DeferredIndex(1L, tableName, indexName, false, List.of(columnNames), DeferredIndexStatus.PENDING, 0, 0L, null, null);
   }
 }

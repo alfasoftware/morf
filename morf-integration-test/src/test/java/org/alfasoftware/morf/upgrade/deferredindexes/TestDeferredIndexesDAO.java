@@ -74,6 +74,9 @@ public class TestDeferredIndexesDAO {
   private SqlDialect dialect;
 
 
+  /**
+   * Deploys an empty registry table and builds the DAO with a fixed clock and sequential ids.
+   */
   @Before
   public void setUp() {
     schemaManager.dropAllTables();
@@ -84,6 +87,9 @@ public class TestDeferredIndexesDAO {
   }
 
 
+  /**
+   * Forgets the cached schema, which the tests changed.
+   */
   @After
   public void tearDown() {
     schemaManager.invalidateCache();
@@ -283,7 +289,7 @@ public class TestDeferredIndexesDAO {
   public void testRecordFailureKeepsMessageAsIs() {
     // given
     execute(statements.register("Customer", index("Customer_1").columns("surname")));
-    String message = "ERROR: could not create unique index \"Customer_1\"\nDETAIL: Key (surname)=('Zoë') is duplicated; \\ end";
+    String message = "ERROR: could not create unique index \"Customer_1\"\nDETAIL: Key (surname)=('Zo\u00EB') is duplicated; \\ end";
 
     // when
     dao.recordFailure("Customer", "Customer_1", DeferredIndexStatus.PARKED, message);
@@ -349,22 +355,34 @@ public class TestDeferredIndexesDAO {
   }
 
 
+  /**
+   * Runs an insert, as the upgrade script would.
+   */
   private void execute(InsertStatement statement) {
     sqlScriptExecutorProvider.get().execute(dialect.convertStatementToSQL(statement));
   }
 
 
+  /**
+   * Runs an update, as the upgrade script would.
+   */
   private void execute(UpdateStatement statement) {
     sqlScriptExecutorProvider.get().execute(dialect.convertStatementToSQL(statement));
   }
 
 
+  /**
+   * Runs a delete, as the upgrade script would.
+   */
   private void execute(DeleteStatement statement) {
     sqlScriptExecutorProvider.get().execute(dialect.convertStatementToSQL(statement));
   }
 
 
-  private static List<String> indexNames(List<DeferredIndex> rows) {
+  /**
+   * @return the index names of the rows, in order.
+   */
+  private List<String> indexNames(List<DeferredIndex> rows) {
     return rows.stream().map(DeferredIndex::getIndexName).collect(Collectors.toList());
   }
 }

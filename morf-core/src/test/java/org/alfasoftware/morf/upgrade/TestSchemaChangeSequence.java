@@ -182,7 +182,10 @@ public class TestSchemaChangeSequence {
   }
 
 
-  private static Index addedIndex(SchemaChangeSequence sequence) {
+  /**
+   * @return the index of the AddIndex change the sequence holds.
+   */
+  private Index addedIndex(SchemaChangeSequence sequence) {
     SchemaChangeVisitor visitor = mock(SchemaChangeVisitor.class);
     sequence.applyTo(visitor);
     ArgumentCaptor<AddIndex> captor = ArgumentCaptor.forClass(AddIndex.class);
@@ -191,7 +194,10 @@ public class TestSchemaChangeSequence {
   }
 
 
-  private static ChangeIndex changedIndex(SchemaChangeSequence sequence) {
+  /**
+   * @return the ChangeIndex change the sequence holds.
+   */
+  private ChangeIndex changedIndex(SchemaChangeSequence sequence) {
     SchemaChangeVisitor visitor = mock(SchemaChangeVisitor.class);
     sequence.applyTo(visitor);
     ArgumentCaptor<ChangeIndex> captor = ArgumentCaptor.forClass(ChangeIndex.class);
@@ -208,20 +214,32 @@ public class TestSchemaChangeSequence {
 
     private final Consumer<SchemaEditor> changes;
 
+    /**
+     * @param changes the schema changes the step makes.
+     */
     EditingStep(Consumer<SchemaEditor> changes) {
       this.changes = changes;
     }
 
+    /**
+     * @see org.alfasoftware.morf.upgrade.UpgradeStep#getJiraId()
+     */
     @Override
     public String getJiraId() {
       return "x";
     }
 
+    /**
+     * @see org.alfasoftware.morf.upgrade.UpgradeStep#getDescription()
+     */
     @Override
     public String getDescription() {
       return "x";
     }
 
+    /**
+     * @see org.alfasoftware.morf.upgrade.UpgradeStep#execute(org.alfasoftware.morf.upgrade.SchemaEditor, org.alfasoftware.morf.upgrade.DataEditor)
+     */
     @Override
     public void execute(SchemaEditor schema, DataEditor data) {
       changes.accept(schema);

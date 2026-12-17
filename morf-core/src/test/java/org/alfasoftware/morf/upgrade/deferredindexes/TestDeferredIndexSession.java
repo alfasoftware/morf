@@ -349,7 +349,10 @@ public class TestDeferredIndexSession {
   }
 
 
-  private static DeferredIndex row(String table, String index, String... columns) {
+  /**
+   * @return a PENDING row for a non-unique index.
+   */
+  private DeferredIndex row(String table, String index, String... columns) {
     return new DeferredIndex(1L, table, index, false, List.of(columns), DeferredIndexStatus.PENDING, 0, NOW, null, null);
   }
 }

@@ -38,18 +38,27 @@ import org.alfasoftware.morf.upgrade.Version;
 @UUID("fd1bd6a6-bb53-4e49-9733-9392c4f9a3c6")
 class CreateDeferredIndexes implements UpgradeStep {
 
+  /**
+   * @see org.alfasoftware.morf.upgrade.UpgradeStep#getJiraId()
+   */
   @Override
   public String getJiraId() {
     return "MORF-141";
   }
 
 
+  /**
+   * @see org.alfasoftware.morf.upgrade.UpgradeStep#getDescription()
+   */
   @Override
   public String getDescription() {
     return "Create the DeferredIndexes table for deferred index creation";
   }
 
 
+  /**
+   * @see org.alfasoftware.morf.upgrade.UpgradeStep#execute(org.alfasoftware.morf.upgrade.SchemaEditor, org.alfasoftware.morf.upgrade.DataEditor)
+   */
   @Override
   public void execute(SchemaEditor schema, DataEditor data) {
     // The definition is repeated here rather than taken from DatabaseUpgradeTableContribution,

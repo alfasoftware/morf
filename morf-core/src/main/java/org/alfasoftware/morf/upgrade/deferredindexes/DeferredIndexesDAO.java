@@ -103,11 +103,11 @@ class DeferredIndexesDAO {
    * @param errorMessage the failure message; cut to the width of the column.
    */
   void recordFailure(String tableName, String indexName, DeferredIndexStatus newStatus, String errorMessage) {
-    SqlParameter lastError = DeferredIndexesStatements.lastErrorParameter();
+    SqlParameter lastError = statements.lastErrorParameter();
     executorProvider.get().execute(
       sqlDialect.convertStatementToSQL(statements.recordFailure(tableName, indexName, newStatus)),
       List.of(lastError),
-      statementParameters().setString(lastError.getMetadata().getName(), DeferredIndexesStatements.truncateError(errorMessage)));
+      statementParameters().setString(lastError.getMetadata().getName(), statements.truncateError(errorMessage)));
   }
 
 
@@ -121,6 +121,10 @@ class DeferredIndexesDAO {
   }
 
 
+  /**
+   * @param select a select of rows of the table.
+   * @return the rows.
+   */
   private List<DeferredIndex> query(SelectStatement select) {
     return executorProvider.get().executeQuery(sqlDialect.convertStatementToSQL(select), resultSet -> {
       List<DeferredIndex> rows = new ArrayList<>();

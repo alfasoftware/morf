@@ -242,7 +242,7 @@ final class DeferredIndexesStatements {
   /**
    * @return the parameter that carries the error message of {@link #recordFailure(String, String, DeferredIndexStatus)}.
    */
-  static SqlParameter lastErrorParameter() {
+  SqlParameter lastErrorParameter() {
     return SqlParameter.parameter(LAST_ERROR).type(DataType.STRING).width(LAST_ERROR_WIDTH).build();
   }
 
@@ -251,7 +251,7 @@ final class DeferredIndexesStatements {
    * @param message an error message, or null.
    * @return the message cut to the width of the lastError column, without splitting a character.
    */
-  static String truncateError(String message) {
+  String truncateError(String message) {
     if (message == null || message.length() <= LAST_ERROR_WIDTH) {
       return message;
     }
@@ -260,17 +260,26 @@ final class DeferredIndexesStatements {
   }
 
 
-  private static TableReference table() {
+  /**
+   * @return the DeferredIndexes table.
+   */
+  private TableReference table() {
     return tableRef(DatabaseUpgradeTableContribution.DEFERRED_INDEXES_NAME);
   }
 
 
-  private static Criterion isTable(String tableName) {
+  /**
+   * @return a case-insensitive match on the table name.
+   */
+  private Criterion isTable(String tableName) {
     return upperCase(field(TABLE_NAME)).eq(literal(tableName.toUpperCase(Locale.ROOT)));
   }
 
 
-  private static Criterion isIndex(String tableName, String indexName) {
+  /**
+   * @return a case-insensitive match on the table and index names.
+   */
+  private Criterion isIndex(String tableName, String indexName) {
     return and(isTable(tableName), upperCase(field(INDEX_NAME)).eq(literal(indexName.toUpperCase(Locale.ROOT))));
   }
 }

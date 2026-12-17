@@ -23,6 +23,7 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
   protected final Table idTable;
   protected final TableNameResolver  tracker;
   protected final DeferredIndexSession deferredIndexSession;
+  private final DeferredIndexRegistrationPolicy deferredIndexPolicy;
 
 
   public AbstractSchemaChangeVisitor(Schema currentSchema, UpgradeConfigAndContext upgradeConfigAndContext, SqlDialect sqlDialect,
@@ -43,6 +44,7 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
     this.idTable = idTable;
     this.tracker = new IdTableTracker(idTable.getName());
     this.deferredIndexSession = deferredIndexSession;
+    this.deferredIndexPolicy = new DeferredIndexRegistrationPolicy(upgradeConfigAndContext);
   }
 
 
@@ -71,6 +73,9 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
   }
 
 
+  /**
+   * Deploys the table with all its indexes: a new table is empty, so even deferred indexes are built with it.
+   */
   @Override
   public void visit(AddTable addTable) {
     currentSchema = addTable.apply(currentSchema);
@@ -78,6 +83,9 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
   }
 
 
+  /**
+   * Drops the table and deletes the rows of its outstanding indexes.
+   */
   @Override
   public void visit(RemoveTable removeTable) {
     Table physicalTable = physical(removeTable.getTable());
@@ -89,6 +97,9 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
   }
 
 
+  /**
+   * Adds the column; the dialect sees the physical table.
+   */
   @Override
   public void visit(AddColumn addColumn) {
     currentSchema = addColumn.apply(currentSchema);
@@ -96,6 +107,9 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
   }
 
 
+  /**
+   * Changes the column; the dialect sees the physical table, so it never rebuilds an outstanding index that is not built. A rename also renames the column in the rows of the outstanding indexes that use it.
+   */
   @Override
   public void visit(ChangeColumn changeColumn) {
     currentSchema = changeColumn.apply(currentSchema);
@@ -106,6 +120,9 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
   }
 
 
+  /**
+   * Drops the column, and deletes the rows of the outstanding indexes that use it.
+   */
   @Override
   public void visit(RemoveColumn removeColumn) {
     currentSchema = removeColumn.apply(currentSchema);
@@ -116,6 +133,9 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
   }
 
 
+  /**
+   * Drops the index if it is in the database, and deletes its row if it is outstanding.
+   */
   @Override
   public void visit(RemoveIndex removeIndex) {
     currentSchema = removeIndex.apply(currentSchema);
@@ -130,6 +150,9 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
   }
 
 
+  /**
+   * Drops the from-index if it is in the database and deletes its row if it is outstanding, then creates the to-index as a new declaration (see {@link #visit(AddIndex)}).
+   */
   @Override
   public void visit(ChangeIndex changeIndex) {
     currentSchema = changeIndex.apply(currentSchema);
@@ -149,6 +172,9 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
   }
 
 
+  /**
+   * Renames the index if it is in the database, and renames it in its row if it is outstanding.
+   */
   @Override
   public void visit(final RenameIndex renameIndex) {
     currentSchema = renameIndex.apply(currentSchema);
@@ -164,6 +190,9 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
   }
 
 
+  /**
+   * Renames the table, and moves the rows of its outstanding indexes to the new name.
+   */
   @Override
   public void visit(RenameTable renameTable) {
     Table oldTable = physical(currentSchema.getTable(renameTable.getOldTableName()));
@@ -175,6 +204,9 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
   }
 
 
+  /**
+   * Changes the primary key; the dialect sees the physical table.
+   */
   @Override
   public void visit(ChangePrimaryKeyColumns changePrimaryKeyColumns) {
     currentSchema = changePrimaryKeyColumns.apply(currentSchema);
@@ -248,6 +280,9 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
 
 
   /**
+   * Renames a matching ignored index if there is one; otherwise records a deferred index as outstanding when the
+   * dialect supports it and the DeferredIndexes table exists; otherwise builds the index.
+   *
    * @see org.alfasoftware.morf.upgrade.SchemaChangeVisitor#visit(org.alfasoftware.morf.upgrade.AddIndex)
    */
   @Override
@@ -265,7 +300,7 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
     Index ignoredIndex = ignoredIndexMatching(tableName, index);
     if (ignoredIndex != null) {
       writeStatements(sqlDialect.renameIndexStatements(physical(currentSchema.getTable(tableName)), ignoredIndex.getName(), index.getName()));
-    } else if (DeferredIndexRegistrationPolicy.canDefer(index, sqlDialect, currentSchema)) {
+    } else if (deferredIndexPolicy.canDefer(index, sqlDialect, currentSchema)) {
       writeRegistryStatements(deferredIndexSession.register(tableName, index));
     } else {
       writeStatements(sqlDialect.addIndexStatements(physical(currentSchema.getTable(tableName)), index));
@@ -287,12 +322,18 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
   }
 
 
+  /**
+   * @return true if the index is outstanding and not in the database, so DDL must not reference it.
+   */
   private boolean isOutstandingAndAbsent(String tableName, Index index) {
     return !deferredIndexSession.isEmpty() && deferredIndexSession.isOutstandingAndAbsent(tableName, index.getName());
   }
 
 
-  private static boolean isRename(Column fromColumn, Column toColumn) {
+  /**
+   * @return true if a column change renames the column.
+   */
+  private boolean isRename(Column fromColumn, Column toColumn) {
     return !fromColumn.getName().equalsIgnoreCase(toColumn.getName());
   }
 
@@ -332,26 +373,42 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
     private final Table table;
     private final List<Index> indexes;
 
+    /**
+     * @param table the table.
+     * @param indexes the indexes of the table that are in the database.
+     */
     PhysicalTable(Table table, List<Index> indexes) {
       this.table = table;
       this.indexes = indexes;
     }
 
+    /**
+     * @see org.alfasoftware.morf.metadata.Table#getName()
+     */
     @Override
     public String getName() {
       return table.getName();
     }
 
+    /**
+     * @see org.alfasoftware.morf.metadata.Table#columns()
+     */
     @Override
     public List<Column> columns() {
       return table.columns();
     }
 
+    /**
+     * @return the indexes of the table that are in the database.
+     */
     @Override
     public List<Index> indexes() {
       return indexes;
     }
 
+    /**
+     * @see org.alfasoftware.morf.metadata.Table#isTemporary()
+     */
     @Override
     public boolean isTemporary() {
       return table.isTemporary();

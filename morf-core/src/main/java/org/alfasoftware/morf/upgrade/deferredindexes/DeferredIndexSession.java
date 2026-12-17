@@ -75,6 +75,13 @@ public final class DeferredIndexSession {
 
 
   /**
+   * Each walk of an upgrade changes its session as it goes: it registers the indexes it defers and removes or renames
+   * the ones it changes. An upgrade is walked twice from the same start, once by the {@code InlineTableUpgrader} for
+   * the single script and once by the {@code GraphBasedUpgradeBuilder} for the graph, and only one of the two results is
+   * run. If both walks shared one session, the second would start from the first one's end state and generate wrong
+   * SQL, for example dropping an index the first walk had already recorded as outstanding. So the session primed from
+   * the registry is copied for each walk.
+   *
    * @return an independent session with the same outstanding indexes.
    */
   public DeferredIndexSession copy() {
@@ -232,23 +239,35 @@ public final class DeferredIndexSession {
   }
 
 
+  /**
+   * @return the outstanding indexes of the table, in registration order.
+   */
   private List<Outstanding> indexesOf(String tableName) {
     Map<String, Outstanding> indexes = outstanding.get(key(tableName));
     return indexes == null ? List.of() : ImmutableList.copyOf(indexes.values());
   }
 
 
+  /**
+   * @return the outstanding index, or null.
+   */
   private Outstanding find(String tableName, String indexName) {
     Map<String, Outstanding> indexes = outstanding.get(key(tableName));
     return indexes == null ? null : indexes.get(key(indexName));
   }
 
 
+  /**
+   * Records an outstanding index, replacing any with the same table and index names.
+   */
   private void put(Outstanding index) {
     outstanding.computeIfAbsent(key(index.tableName), table -> new LinkedHashMap<>()).put(key(index.indexName), index);
   }
 
 
+  /**
+   * @return the removed outstanding index, or null if it was not outstanding.
+   */
   private Outstanding remove(String tableName, String indexName) {
     Map<String, Outstanding> indexes = outstanding.get(key(tableName));
     if (indexes == null) {
@@ -262,7 +281,10 @@ public final class DeferredIndexSession {
   }
 
 
-  private static String key(String name) {
+  /**
+   * @return the map key of a table or index name: names match whatever their case.
+   */
+  private String key(String name) {
     return name.toUpperCase(Locale.ROOT);
   }
 
@@ -277,6 +299,12 @@ public final class DeferredIndexSession {
     private final List<String> columnNames;
     private final boolean physicallyPresent;
 
+    /**
+     * @param tableName the table, as stored.
+     * @param indexName the index, as stored.
+     * @param columnNames the indexed columns, in order.
+     * @param physicallyPresent whether the index is in the database.
+     */
     Outstanding(String tableName, String indexName, List<String> columnNames, boolean physicallyPresent) {
       this.tableName = tableName;
       this.indexName = indexName;
@@ -284,22 +312,37 @@ public final class DeferredIndexSession {
       this.physicallyPresent = physicallyPresent;
     }
 
+    /**
+     * @return true if the index uses the column.
+     */
     boolean uses(String columnName) {
       return columnNames.stream().anyMatch(columnName::equalsIgnoreCase);
     }
 
+    /**
+     * @return the same index on the renamed table.
+     */
     Outstanding onTable(String newTableName) {
       return new Outstanding(newTableName, indexName, columnNames, physicallyPresent);
     }
 
+    /**
+     * @return the same index, no longer in the database.
+     */
     Outstanding absent() {
       return new Outstanding(tableName, indexName, columnNames, false);
     }
 
+    /**
+     * @return the same index under its new name.
+     */
     Outstanding named(String newIndexName) {
       return new Outstanding(tableName, newIndexName, columnNames, physicallyPresent);
     }
 
+    /**
+     * @return the same index after a column it uses is renamed.
+     */
     Outstanding withColumnRenamed(String oldColumnName, String newColumnName) {
       return new Outstanding(tableName, indexName,
         columnNames.stream().map(column -> column.equalsIgnoreCase(oldColumnName) ? newColumnName : column).collect(Collectors.toList()),
