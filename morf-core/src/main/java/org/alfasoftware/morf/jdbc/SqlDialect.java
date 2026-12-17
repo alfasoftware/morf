@@ -4492,6 +4492,17 @@ public abstract class SqlDialect {
 
 
   /**
+   * Indicates whether indexes declared deferred by upgrade steps can be recorded as outstanding
+   * and built after the upgrade. Where this is false, deferred indexes are built during the upgrade.
+   *
+   * @return true if deferred index creation is supported.
+   */
+  public boolean supportsDeferredIndexCreation() {
+    return false;
+  }
+
+
+  /**
    * Convert a {@link WindowFunction} into standards compliant SQL.
    * @param windowFunctionField The field to convert
    * @return The resulting SQL

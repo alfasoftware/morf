@@ -10,6 +10,7 @@ import org.alfasoftware.morf.sql.TruncateStatement;
 import org.alfasoftware.morf.sql.UpdateStatement;
 import org.alfasoftware.morf.sql.element.FieldReference;
 import org.alfasoftware.morf.sql.element.Join;
+import org.alfasoftware.morf.upgrade.db.DatabaseUpgradeTableContribution;
 
 /**
  * Implementation of {@link SchemaAndDataChangeVisitor} which gathers
@@ -51,6 +52,9 @@ public class UpgradeTableResolutionVisitor implements SchemaAndDataChangeVisitor
   @Override
   public void visit(AddIndex addIndex) {
     resolvedTables.addModifiedTable(addIndex.getTableName());
+    if (addIndex.getNewIndex().isDeferred()) {
+      resolvedTables.addModifiedTable(DatabaseUpgradeTableContribution.DEFERRED_INDEXES_NAME);
+    }
   }
 
 
@@ -75,6 +79,9 @@ public class UpgradeTableResolutionVisitor implements SchemaAndDataChangeVisitor
   @Override
   public void visit(ChangeIndex changeIndex) {
     resolvedTables.addModifiedTable(changeIndex.getTableName());
+    if (changeIndex.getToIndex().isDeferred()) {
+      resolvedTables.addModifiedTable(DatabaseUpgradeTableContribution.DEFERRED_INDEXES_NAME);
+    }
   }
 
 

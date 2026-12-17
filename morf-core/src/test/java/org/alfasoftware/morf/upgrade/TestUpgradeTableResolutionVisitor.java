@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import org.alfasoftware.morf.metadata.Column;
 import org.alfasoftware.morf.metadata.DataType;
 import org.alfasoftware.morf.metadata.Index;
+import org.alfasoftware.morf.metadata.SchemaUtils;
 import org.alfasoftware.morf.metadata.Table;
 import org.alfasoftware.morf.sql.DeleteStatement;
 import org.alfasoftware.morf.sql.InsertStatement;
@@ -351,6 +352,41 @@ public class TestUpgradeTableResolutionVisitor {
     // then
     assertThat(visitor.getResolvedTables().getModifiedTables(),
       Matchers.containsInAnyOrder("T3"));
+  }
+
+
+  /**
+   * A deferred index is recorded in the DeferredIndexes table, so the step also depends on that table:
+   * this orders it after the step that creates the table.
+   */
+  @Test
+  public void testDeferredAddIndexHandling() {
+    // given
+    AddIndex add = new AddIndex("t3", SchemaUtils.index("t3_1").deferred().columns("a"));
+
+    // when
+    visitor.visit(add);
+
+    // then
+    assertThat(visitor.getResolvedTables().getModifiedTables(),
+      Matchers.containsInAnyOrder("T3", "DEFERREDINDEXES"));
+  }
+
+
+  /**
+   * Changing an index to a deferred one also depends on the DeferredIndexes table.
+   */
+  @Test
+  public void testDeferredChangeIndexHandling() {
+    // given
+    ChangeIndex change = new ChangeIndex("t3", SchemaUtils.index("t3_1").columns("a"), SchemaUtils.index("t3_1").deferred().columns("a", "b"));
+
+    // when
+    visitor.visit(change);
+
+    // then
+    assertThat(visitor.getResolvedTables().getModifiedTables(),
+      Matchers.containsInAnyOrder("T3", "DEFERREDINDEXES"));
   }
 
 
