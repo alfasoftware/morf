@@ -22,6 +22,7 @@ import java.util.UUID;
 import org.alfasoftware.morf.jdbc.SqlDialect;
 import org.alfasoftware.morf.metadata.Schema;
 import org.alfasoftware.morf.metadata.Table;
+import org.alfasoftware.morf.upgrade.deferredindexes.DeferredIndexSession;
 
 /**
  * Schema change visitor which doesn't use transitional tables.
@@ -43,7 +44,22 @@ public class InlineTableUpgrader extends AbstractSchemaChangeVisitor implements 
    * @param idTable table for id generation.
    */
   public InlineTableUpgrader(Schema startSchema, UpgradeConfigAndContext upgradeConfigAndContext, SqlDialect sqlDialect, SqlStatementWriter sqlStatementWriter, Table idTable) {
-    super(startSchema, upgradeConfigAndContext, sqlDialect, idTable);
+    this(startSchema, upgradeConfigAndContext, sqlDialect, sqlStatementWriter, idTable, new DeferredIndexSession());
+  }
+
+
+  /**
+   * Constructor for an upgrade with outstanding deferred indexes.
+   *
+   * @param startSchema schema prior to upgrade step.
+   * @param upgradeConfigAndContext upgrade config
+   * @param sqlDialect Dialect to generate statements for the target database.
+   * @param sqlStatementWriter recipient for all upgrade SQL statements.
+   * @param idTable table for id generation.
+   * @param deferredIndexSession the outstanding deferred indexes, for this walk of the upgrade only.
+   */
+  public InlineTableUpgrader(Schema startSchema, UpgradeConfigAndContext upgradeConfigAndContext, SqlDialect sqlDialect, SqlStatementWriter sqlStatementWriter, Table idTable, DeferredIndexSession deferredIndexSession) {
+    super(startSchema, upgradeConfigAndContext, sqlDialect, idTable, deferredIndexSession);
     this.currentSchema = startSchema;
     this.sqlDialect = sqlDialect;
     this.sqlStatementWriter = sqlStatementWriter;

@@ -2,12 +2,15 @@ package org.alfasoftware.morf.upgrade;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.stream.Collectors;
 
 import org.alfasoftware.morf.jdbc.SqlDialect;
+import org.alfasoftware.morf.metadata.Column;
 import org.alfasoftware.morf.metadata.Index;
 import org.alfasoftware.morf.metadata.Schema;
 import org.alfasoftware.morf.metadata.Table;
 import org.alfasoftware.morf.sql.Statement;
+import org.alfasoftware.morf.upgrade.deferredindexes.DeferredIndexSession;
 
 /**
  * Common code between SchemaChangeVisitor implementors
@@ -19,15 +22,27 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
   protected final UpgradeConfigAndContext upgradeConfigAndContext;
   protected final Table idTable;
   protected final TableNameResolver  tracker;
+  protected final DeferredIndexSession deferredIndexSession;
 
 
   public AbstractSchemaChangeVisitor(Schema currentSchema, UpgradeConfigAndContext upgradeConfigAndContext, SqlDialect sqlDialect,
                                      Table idTable) {
+    this(currentSchema, upgradeConfigAndContext, sqlDialect, idTable, new DeferredIndexSession());
+  }
+
+
+  /**
+   * @param deferredIndexSession the outstanding deferred indexes, as this walk of the upgrade sees them; not shared with
+   *     another walk.
+   */
+  public AbstractSchemaChangeVisitor(Schema currentSchema, UpgradeConfigAndContext upgradeConfigAndContext, SqlDialect sqlDialect,
+                                     Table idTable, DeferredIndexSession deferredIndexSession) {
     this.currentSchema = currentSchema;
     this.upgradeConfigAndContext = upgradeConfigAndContext;
     this.sqlDialect = sqlDialect;
     this.idTable = idTable;
     this.tracker = new IdTableTracker(idTable.getName());
+    this.deferredIndexSession = deferredIndexSession;
   }
 
 
@@ -65,84 +80,105 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
 
   @Override
   public void visit(RemoveTable removeTable) {
+    Table physicalTable = physical(removeTable.getTable());
     currentSchema = removeTable.apply(currentSchema);
-    writeStatements(sqlDialect.dropStatements(removeTable.getTable()));
+    writeStatements(sqlDialect.dropStatements(physicalTable));
+    if (!deferredIndexSession.isEmpty()) {
+      writeRegistryStatements(deferredIndexSession.unregisterTable(removeTable.getTable().getName()));
+    }
   }
 
 
   @Override
   public void visit(AddColumn addColumn) {
     currentSchema = addColumn.apply(currentSchema);
-    writeStatements(sqlDialect.alterTableAddColumnStatements(currentSchema.getTable(addColumn.getTableName()), addColumn.getNewColumnDefinition()));
+    writeStatements(sqlDialect.alterTableAddColumnStatements(physical(currentSchema.getTable(addColumn.getTableName())), addColumn.getNewColumnDefinition()));
   }
 
 
   @Override
   public void visit(ChangeColumn changeColumn) {
     currentSchema = changeColumn.apply(currentSchema);
-    writeStatements(sqlDialect.alterTableChangeColumnStatements(currentSchema.getTable(changeColumn.getTableName()), changeColumn.getFromColumn(), changeColumn.getToColumn()));
+    writeStatements(sqlDialect.alterTableChangeColumnStatements(physical(currentSchema.getTable(changeColumn.getTableName())), changeColumn.getFromColumn(), changeColumn.getToColumn()));
+    if (!deferredIndexSession.isEmpty() && isRename(changeColumn.getFromColumn(), changeColumn.getToColumn())) {
+      writeRegistryStatements(deferredIndexSession.renameColumn(changeColumn.getTableName(), changeColumn.getFromColumn().getName(), changeColumn.getToColumn().getName()));
+    }
   }
 
 
   @Override
   public void visit(RemoveColumn removeColumn) {
     currentSchema = removeColumn.apply(currentSchema);
-    writeStatements(sqlDialect.alterTableDropColumnStatements(currentSchema.getTable(removeColumn.getTableName()), removeColumn.getColumnDefinition()));
+    writeStatements(sqlDialect.alterTableDropColumnStatements(physical(currentSchema.getTable(removeColumn.getTableName())), removeColumn.getColumnDefinition()));
+    if (!deferredIndexSession.isEmpty()) {
+      writeRegistryStatements(deferredIndexSession.removeColumn(removeColumn.getTableName(), removeColumn.getColumnDefinition().getName()));
+    }
   }
 
 
   @Override
   public void visit(RemoveIndex removeIndex) {
     currentSchema = removeIndex.apply(currentSchema);
-    writeStatements(sqlDialect.indexDropStatements(currentSchema.getTable(removeIndex.getTableName()), removeIndex.getIndexToBeRemoved()));
+    String tableName = removeIndex.getTableName();
+    Index index = removeIndex.getIndexToBeRemoved();
+    if (!isOutstandingAndAbsent(tableName, index)) {
+      writeStatements(sqlDialect.indexDropStatements(physical(currentSchema.getTable(tableName)), index));
+    }
+    if (!deferredIndexSession.isEmpty()) {
+      writeRegistryStatements(deferredIndexSession.unregister(tableName, index.getName()));
+    }
   }
 
 
   @Override
   public void visit(ChangeIndex changeIndex) {
     currentSchema = changeIndex.apply(currentSchema);
+    String tableName = changeIndex.getTableName();
+    Index fromIndex = changeIndex.getFromIndex();
 
-    Index foundIndex = null;
-    List<Index> ignoredIndexes = upgradeConfigAndContext.getIgnoredIndexesForTable(changeIndex.getTableName());
-    for (Index index : ignoredIndexes) {
-      if (index.columnNames().equals(changeIndex.getToIndex().columnNames()) && index.isUnique() == changeIndex.getToIndex().isUnique()) {
-        foundIndex = index;
-        break;
-      }
+    // The from-index is dropped if it is in the database, and its row deleted if it is outstanding
+    if (!isOutstandingAndAbsent(tableName, fromIndex)) {
+      writeStatements(sqlDialect.indexDropStatements(physical(currentSchema.getTable(tableName)), fromIndex));
+    }
+    if (!deferredIndexSession.isEmpty()) {
+      writeRegistryStatements(deferredIndexSession.unregister(tableName, fromIndex.getName()));
     }
 
-    if (foundIndex != null) {
-      writeStatements(sqlDialect.indexDropStatements(currentSchema.getTable(changeIndex.getTableName()), changeIndex.getFromIndex()));
-      writeStatements(sqlDialect.renameIndexStatements(currentSchema.getTable(changeIndex.getTableName()), foundIndex.getName(), changeIndex.getToIndex().getName()));
-    } else {
-      writeStatements(sqlDialect.indexDropStatements(currentSchema.getTable(changeIndex.getTableName()), changeIndex.getFromIndex()));
-      writeStatements(sqlDialect.addIndexStatements(currentSchema.getTable(changeIndex.getTableName()), changeIndex.getToIndex()));
-    }
+    // The to-index is handled as a new declaration
+    createIndex(tableName, changeIndex.getToIndex());
   }
 
 
   @Override
   public void visit(final RenameIndex renameIndex) {
     currentSchema = renameIndex.apply(currentSchema);
-    writeStatements(sqlDialect.renameIndexStatements(currentSchema.getTable(renameIndex.getTableName()),
-      renameIndex.getFromIndexName(), renameIndex.getToIndexName()));
+    String tableName = renameIndex.getTableName();
+    boolean absent = !deferredIndexSession.isEmpty() && deferredIndexSession.isOutstandingAndAbsent(tableName, renameIndex.getFromIndexName());
+    if (!absent) {
+      writeStatements(sqlDialect.renameIndexStatements(physical(currentSchema.getTable(tableName)),
+        renameIndex.getFromIndexName(), renameIndex.getToIndexName()));
+    }
+    if (!deferredIndexSession.isEmpty()) {
+      writeRegistryStatements(deferredIndexSession.renameIndex(tableName, renameIndex.getFromIndexName(), renameIndex.getToIndexName()));
+    }
   }
 
 
   @Override
   public void visit(RenameTable renameTable) {
-    Table oldTable = currentSchema.getTable(renameTable.getOldTableName());
+    Table oldTable = physical(currentSchema.getTable(renameTable.getOldTableName()));
     currentSchema = renameTable.apply(currentSchema);
-    Table newTable = currentSchema.getTable(renameTable.getNewTableName());
-
+    List<Statement> registryStatements = deferredIndexSession.isEmpty() ? List.of() : deferredIndexSession.renameTable(renameTable.getOldTableName(), renameTable.getNewTableName());
+    Table newTable = physical(currentSchema.getTable(renameTable.getNewTableName()));
     writeStatements(sqlDialect.renameTableStatements(oldTable, newTable));
+    writeRegistryStatements(registryStatements);
   }
 
 
   @Override
   public void visit(ChangePrimaryKeyColumns changePrimaryKeyColumns) {
     currentSchema = changePrimaryKeyColumns.apply(currentSchema);
-    writeStatements(sqlDialect.changePrimaryKeyColumns(currentSchema.getTable(changePrimaryKeyColumns.getTableName()), changePrimaryKeyColumns.getOldPrimaryKeyColumns(), changePrimaryKeyColumns.getNewPrimaryKeyColumns()));
+    writeStatements(sqlDialect.changePrimaryKeyColumns(physical(currentSchema.getTable(changePrimaryKeyColumns.getTableName())), changePrimaryKeyColumns.getOldPrimaryKeyColumns(), changePrimaryKeyColumns.getNewPrimaryKeyColumns()));
   }
 
 
@@ -162,7 +198,7 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
   @Override
   public void visit(AnalyseTable analyseTable) {
     currentSchema = analyseTable.apply(currentSchema);
-    writeStatements(sqlDialect.getSqlForAnalyseTable(currentSchema.getTable(analyseTable.getTableName())));
+    writeStatements(sqlDialect.getSqlForAnalyseTable(physical(currentSchema.getTable(analyseTable.getTableName()))));
   }
 
 
@@ -217,19 +253,108 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
   @Override
   public void visit(AddIndex addIndex) {
     currentSchema = addIndex.apply(currentSchema);
-    Index foundIndex = null;
-    List<Index> ignoredIndexes = upgradeConfigAndContext.getIgnoredIndexesForTable(addIndex.getTableName());
-    for (Index index : ignoredIndexes) {
-      if (index.columnNames().equals(addIndex.getNewIndex().columnNames()) && index.isUnique() == addIndex.getNewIndex().isUnique()) {
-        foundIndex = index;
-        break;
+    createIndex(addIndex.getTableName(), addIndex.getNewIndex());
+  }
+
+
+  /**
+   * Creates an index declared by addIndex or as the to-index of changeIndex: renames a matching ignored index if there
+   * is one, otherwise records a deferred index as outstanding where possible, otherwise builds the index.
+   */
+  private void createIndex(String tableName, Index index) {
+    Index ignoredIndex = ignoredIndexMatching(tableName, index);
+    if (ignoredIndex != null) {
+      writeStatements(sqlDialect.renameIndexStatements(physical(currentSchema.getTable(tableName)), ignoredIndex.getName(), index.getName()));
+    } else if (DeferredIndexRegistrationPolicy.canDefer(index, sqlDialect, currentSchema)) {
+      writeRegistryStatements(deferredIndexSession.register(tableName, index));
+    } else {
+      writeStatements(sqlDialect.addIndexStatements(physical(currentSchema.getTable(tableName)), index));
+    }
+  }
+
+
+  /**
+   * @return an ignored index (for example a _PRF index) with the same columns and uniqueness, which is renamed instead
+   *     of creating the index, or null.
+   */
+  private Index ignoredIndexMatching(String tableName, Index index) {
+    for (Index ignoredIndex : upgradeConfigAndContext.getIgnoredIndexesForTable(tableName)) {
+      if (ignoredIndex.columnNames().equals(index.columnNames()) && ignoredIndex.isUnique() == index.isUnique()) {
+        return ignoredIndex;
       }
     }
+    return null;
+  }
 
-    if (foundIndex != null) {
-      writeStatements(sqlDialect.renameIndexStatements(currentSchema.getTable(addIndex.getTableName()), foundIndex.getName(), addIndex.getNewIndex().getName()));
-    } else {
-      writeStatements(sqlDialect.addIndexStatements(currentSchema.getTable(addIndex.getTableName()), addIndex.getNewIndex()));
+
+  private boolean isOutstandingAndAbsent(String tableName, Index index) {
+    return !deferredIndexSession.isEmpty() && deferredIndexSession.isOutstandingAndAbsent(tableName, index.getName());
+  }
+
+
+  private static boolean isRename(Column fromColumn, Column toColumn) {
+    return !fromColumn.getName().equalsIgnoreCase(toColumn.getName());
+  }
+
+
+  /**
+   * Writes the registry DML that keeps the DeferredIndexes table in step with a schema change.
+   */
+  private void writeRegistryStatements(List<Statement> statements) {
+    statements.forEach(this::visitStatement);
+  }
+
+
+  /**
+   * The physical view of a table: the table as it is in the database, without the outstanding indexes that are not
+   * built. Every table handed to the dialect for DDL passes through here, so that no generated statement, including the
+   * index rebuilds some dialects do for a changed column, references an index that does not exist.
+   *
+   * @param table a table of the current schema, or null.
+   * @return the same table if none of its indexes is outstanding and absent, otherwise a view without them.
+   */
+  private Table physical(Table table) {
+    if (table == null || deferredIndexSession.isEmpty() || !deferredIndexSession.hasOutstandingAbsentIndexes(table.getName())) {
+      return table;
+    }
+    List<Index> builtIndexes = table.indexes().stream()
+        .filter(index -> !deferredIndexSession.isOutstandingAndAbsent(table.getName(), index.getName()))
+        .collect(Collectors.toList());
+    return new PhysicalTable(table, builtIndexes);
+  }
+
+
+  /**
+   * A table with some of its indexes left out.
+   */
+  private static final class PhysicalTable implements Table {
+
+    private final Table table;
+    private final List<Index> indexes;
+
+    PhysicalTable(Table table, List<Index> indexes) {
+      this.table = table;
+      this.indexes = indexes;
+    }
+
+    @Override
+    public String getName() {
+      return table.getName();
+    }
+
+    @Override
+    public List<Column> columns() {
+      return table.columns();
+    }
+
+    @Override
+    public List<Index> indexes() {
+      return indexes;
+    }
+
+    @Override
+    public boolean isTemporary() {
+      return table.isTemporary();
     }
   }
 }

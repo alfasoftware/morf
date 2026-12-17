@@ -85,6 +85,14 @@ public final class DeferredIndexSession {
 
 
   /**
+   * @return true if there are no outstanding indexes, so no change needs registry DML or a physical view.
+   */
+  public boolean isEmpty() {
+    return outstanding.isEmpty();
+  }
+
+
+  /**
    * @param tableName the table.
    * @param indexName the index.
    * @return true if the index is outstanding.
@@ -153,17 +161,20 @@ public final class DeferredIndexSession {
 
 
   /**
-   * A column of the table is removed, which removes the indexes that use it.
+   * A column of the table is removed. The outstanding indexes that use it can no longer be built, so their rows are
+   * deleted. The database drops them with the column, so they stay known as absent: the step still has to remove them
+   * from the schema, and that removal must not drop them physically.
    *
    * @param tableName the table.
    * @param columnName the column.
    * @return the deletes of the rows of the outstanding indexes that use the column.
    */
-  public List<Statement> unregisterColumn(String tableName, String columnName) {
+  public List<Statement> removeColumn(String tableName, String columnName) {
     List<Statement> dml = new ArrayList<>();
     for (Outstanding index : indexesOf(tableName)) {
       if (index.uses(columnName)) {
-        dml.addAll(unregister(tableName, index.indexName));
+        put(index.absent());
+        dml.add(statements.deleteIndex(index.tableName, index.indexName));
       }
     }
     return dml;
@@ -279,6 +290,10 @@ public final class DeferredIndexSession {
 
     Outstanding onTable(String newTableName) {
       return new Outstanding(newTableName, indexName, columnNames, physicallyPresent);
+    }
+
+    Outstanding absent() {
+      return new Outstanding(tableName, indexName, columnNames, false);
     }
 
     Outstanding named(String newIndexName) {

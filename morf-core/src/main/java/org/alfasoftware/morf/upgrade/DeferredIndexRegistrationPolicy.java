@@ -72,8 +72,8 @@ final class DeferredIndexRegistrationPolicy {
    *     deferred creation and the DeferredIndexes table exists at this point of the upgrade.
    */
   static boolean canDefer(Index resolved, SqlDialect sqlDialect, Schema currentSchema) {
-    return resolved.isDeferred()
-        && sqlDialect.supportsDeferredIndexCreation()
-        && currentSchema.tableExists(DatabaseUpgradeTableContribution.DEFERRED_INDEXES_NAME);
+    return sqlDialect.supportsDeferredIndexCreation()
+        && currentSchema.tableExists(DatabaseUpgradeTableContribution.DEFERRED_INDEXES_NAME)
+        && resolved.isDeferred();
   }
 }

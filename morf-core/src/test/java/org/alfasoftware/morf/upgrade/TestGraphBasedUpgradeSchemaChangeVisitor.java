@@ -1,5 +1,10 @@
 package org.alfasoftware.morf.upgrade;
 
+import static org.alfasoftware.morf.metadata.SchemaUtils.column;
+import static org.alfasoftware.morf.metadata.SchemaUtils.index;
+import static org.alfasoftware.morf.metadata.SchemaUtils.schema;
+import static org.alfasoftware.morf.metadata.SchemaUtils.table;
+import static org.alfasoftware.morf.upgrade.db.DatabaseUpgradeTableContribution.deferredIndexesTable;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
@@ -8,6 +13,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -21,6 +27,7 @@ import java.util.UUID;
 import org.alfasoftware.morf.jdbc.DatabaseType;
 import org.alfasoftware.morf.jdbc.SqlDialect;
 import org.alfasoftware.morf.metadata.Column;
+import org.alfasoftware.morf.metadata.DataType;
 import org.alfasoftware.morf.metadata.Index;
 import org.alfasoftware.morf.metadata.Schema;
 import org.alfasoftware.morf.metadata.Sequence;
@@ -28,6 +35,7 @@ import org.alfasoftware.morf.metadata.Table;
 import org.alfasoftware.morf.sql.SelectStatement;
 import org.alfasoftware.morf.sql.Statement;
 import org.alfasoftware.morf.upgrade.GraphBasedUpgradeSchemaChangeVisitor.GraphBasedUpgradeSchemaChangeVisitorFactory;
+import org.alfasoftware.morf.upgrade.deferredindexes.DeferredIndexSession;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.ArgumentMatchers;
@@ -76,6 +84,27 @@ public class TestGraphBasedUpgradeSchemaChangeVisitor {
     nodes.put(U2.class.getName(), n2);
     upgradeConfigAndContext = new UpgradeConfigAndContext();
     visitor = new GraphBasedUpgradeSchemaChangeVisitor(sourceSchema, upgradeConfigAndContext, sqlDialect, idTable, nodes);
+  }
+
+
+  /**
+   * With a session, a deferred index writes its registry row to the node of the step instead of building the index.
+   */
+  @Test
+  public void testDeferredAddIndexWritesRegistryStatementsToNode() {
+    // given
+    Schema schema = schema(deferredIndexesTable(), table("Customer").columns(column("surname", DataType.STRING, 20)));
+    when(sqlDialect.supportsDeferredIndexCreation()).thenReturn(true);
+    when(sqlDialect.convertStatementToSQL(any(Statement.class), any(Schema.class), any(Table.class))).thenReturn(STATEMENTS);
+    GraphBasedUpgradeSchemaChangeVisitor deferringVisitor = new GraphBasedUpgradeSchemaChangeVisitor(schema, upgradeConfigAndContext, sqlDialect, idTable, new DeferredIndexSession(), nodes);
+    deferringVisitor.startStep(U1.class);
+
+    // when
+    deferringVisitor.visit(new AddIndex("Customer", index("Customer_1").deferred().columns("surname")));
+
+    // then
+    verify(sqlDialect, never()).addIndexStatements(any(Table.class), any(Index.class));
+    verify(n1).addAllUpgradeStatements(ArgumentMatchers.argThat(c -> c.containsAll(STATEMENTS)));
   }
 
 

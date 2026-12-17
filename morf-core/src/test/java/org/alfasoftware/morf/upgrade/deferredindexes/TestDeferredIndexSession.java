@@ -200,22 +200,41 @@ public class TestDeferredIndexSession {
 
 
   /**
-   * Removing a column deletes the rows of the outstanding indexes that use it, and only those.
+   * Removing a column deletes the rows of the outstanding indexes that use it, and only those. The database drops those
+   * indexes with the column, so from then on they count as absent: a later removeIndex must not drop them.
    */
   @Test
-  public void testUnregisterColumn() {
+  public void testRemoveColumn() {
     // given
-    session.prime(row("Customer", "Customer_1", "surname", "postcode"), false);
+    session.prime(row("Customer", "Customer_1", "surname", "postcode"), true);
     session.prime(row("Customer", "Customer_2", "postcode"), false);
-    session.prime(row("Customer", "Customer_3", "email"), false);
+    session.prime(row("Customer", "Customer_3", "email"), true);
 
     // when
-    List<Statement> dml = session.unregisterColumn("Customer", "POSTCODE");
+    List<Statement> dml = session.removeColumn("Customer", "POSTCODE");
 
     // then
     assertEquals(List.of(expected.deleteIndex("Customer", "Customer_1"), expected.deleteIndex("Customer", "Customer_2")), dml);
-    assertTrue(session.isOutstanding("Customer", "Customer_3"));
-    assertFalse(session.isOutstanding("Customer", "Customer_1"));
+    assertTrue(session.isOutstandingAndAbsent("Customer", "Customer_1"));
+    assertTrue(session.isOutstandingAndAbsent("Customer", "Customer_2"));
+    assertFalse(session.isOutstandingAndAbsent("Customer", "Customer_3"));
+  }
+
+
+  /**
+   * A new session has no outstanding indexes; priming or registering one makes it non-empty.
+   */
+  @Test
+  public void testIsEmpty() {
+    // given
+    boolean emptyAtStart = session.isEmpty();
+
+    // when
+    session.register("Customer", index("Customer_1").deferred().columns("surname"));
+
+    // then
+    assertTrue(emptyAtStart);
+    assertFalse(session.isEmpty());
   }
 
 
