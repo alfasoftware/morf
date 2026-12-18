@@ -67,7 +67,20 @@ public interface DeferredIndexService {
      * @return the service of the schema.
      */
     public DeferredIndexService create(ConnectionResources connectionResources, UpgradeConfigAndContext upgradeConfigAndContext) {
-      DataSource dataSource = connectionResources.getDataSource();
+      return create(connectionResources, connectionResources.getDataSource(), upgradeConfigAndContext);
+    }
+
+
+    /**
+     * Use this when the connections of the connection resources may not build indexes, for example when the tables
+     * belong to a separate upgrade user, as with the data source given to an upgrade.
+     *
+     * @param connectionResources the connection resources of the schema.
+     * @param dataSource provides the connections that build the indexes and update the registry.
+     * @param upgradeConfigAndContext the upgrade configuration of the schema, which sets the number of attempts.
+     * @return the service of the schema.
+     */
+    public DeferredIndexService create(ConnectionResources connectionResources, DataSource dataSource, UpgradeConfigAndContext upgradeConfigAndContext) {
       SqlDialect sqlDialect = connectionResources.sqlDialect();
       DeferredIndexesDAO dao = new DeferredIndexesDAO(dataSource, sqlDialect);
       return new DeferredIndexServiceImpl(dao, new DeferredIndexBuilder(dataSource, sqlDialect, dao, upgradeConfigAndContext.getDeferredIndexMaxAttempts()));

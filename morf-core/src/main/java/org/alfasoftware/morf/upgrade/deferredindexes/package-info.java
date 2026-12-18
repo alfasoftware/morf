@@ -53,6 +53,9 @@
  *   DeferredIndexBuildOutcome outcome = task.run();
  * }
  * </pre>
+ * <p>If the tables belong to a separate upgrade user, as with the data source given to an upgrade, pass that user's
+ * data source to {@code create(ConnectionResources, DataSource, UpgradeConfigAndContext)}: only the owner of a table
+ * may build indexes on it on some databases.</p>
  * <p>Each task builds one index with the dialect's non-blocking DDL ({@code CREATE INDEX CONCURRENTLY} on PostgreSQL,
  * an online build on Oracle) and deletes its row once the index is valid. A task can be run again at any time: it
  * re-reads its row and the database, so an index that is already built only has its row deleted, and the leftover of

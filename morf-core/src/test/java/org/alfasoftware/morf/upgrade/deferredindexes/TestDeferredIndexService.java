@@ -16,13 +16,18 @@
 package org.alfasoftware.morf.upgrade.deferredindexes;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.sql.SQLException;
 import java.util.List;
 import java.util.stream.Collectors;
+
+import javax.sql.DataSource;
 
 import org.alfasoftware.morf.jdbc.ConnectionResources;
 import org.alfasoftware.morf.jdbc.SqlDialect;
@@ -125,6 +130,28 @@ public class TestDeferredIndexService {
     // then
     assertTrue(created instanceof DeferredIndexServiceImpl);
     verify(connectionResources).getDataSource();
+  }
+
+
+  /**
+   * The factory can be given the data source to work on, for example one whose user owns the tables, instead of the
+   * one of the connection resources.
+   */
+  @Test
+  public void testFactoryWithDataSource() throws SQLException {
+    // given
+    ConnectionResources connectionResources = mock(ConnectionResources.class);
+    when(connectionResources.sqlDialect()).thenReturn(mock(SqlDialect.class));
+    DataSource dataSource = mock(DataSource.class);
+    when(dataSource.getConnection()).thenThrow(new SQLException("Connection refused"));
+    DeferredIndexService created = new DeferredIndexService.Factory().create(connectionResources, dataSource, new UpgradeConfigAndContext());
+
+    // when
+    assertThrows(RuntimeException.class, created::getOutstanding);
+
+    // then
+    verify(dataSource).getConnection();
+    verify(connectionResources, never()).getDataSource();
   }
 
 
