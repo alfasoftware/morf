@@ -168,6 +168,7 @@ public class UpgradeConfigAndContext {
 
 
   /**
+   * @return whether deferred index declarations are honoured.
    * @see #deferredIndexCreationEnabled
    */
   public boolean isDeferredIndexCreationEnabled() {
@@ -176,6 +177,7 @@ public class UpgradeConfigAndContext {
 
 
   /**
+   * @param deferredIndexCreationEnabled whether deferred index declarations are honoured.
    * @see #deferredIndexCreationEnabled
    */
   public void setDeferredIndexCreationEnabled(boolean deferredIndexCreationEnabled) {
@@ -242,6 +244,7 @@ public class UpgradeConfigAndContext {
 
 
   /**
+   * @return the failed build attempts after which a deferred index is parked.
    * @see #deferredIndexMaxAttempts
    */
   public int getDeferredIndexMaxAttempts() {

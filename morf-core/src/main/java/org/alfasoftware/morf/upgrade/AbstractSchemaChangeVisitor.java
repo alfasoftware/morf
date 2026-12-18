@@ -22,10 +22,19 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
   protected final UpgradeConfigAndContext upgradeConfigAndContext;
   protected final Table idTable;
   protected final TableNameResolver  tracker;
+  /** The outstanding deferred indexes, as this walk of the upgrade sees them. */
   protected final DeferredIndexSession deferredIndexSession;
   private final DeferredIndexRegistrationPolicy deferredIndexPolicy;
 
 
+  /**
+   * Creates a visitor that knows of no outstanding deferred indexes.
+   *
+   * @param currentSchema the schema before the change.
+   * @param upgradeConfigAndContext the upgrade configuration.
+   * @param sqlDialect the dialect to generate statements for.
+   * @param idTable the table for id generation.
+   */
   public AbstractSchemaChangeVisitor(Schema currentSchema, UpgradeConfigAndContext upgradeConfigAndContext, SqlDialect sqlDialect,
                                      Table idTable) {
     this(currentSchema, upgradeConfigAndContext, sqlDialect, idTable, new DeferredIndexSession());
@@ -33,6 +42,10 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
 
 
   /**
+   * @param currentSchema the schema before the change.
+   * @param upgradeConfigAndContext the upgrade configuration.
+   * @param sqlDialect the dialect to generate statements for.
+   * @param idTable the table for id generation.
    * @param deferredIndexSession the outstanding deferred indexes, as this walk of the upgrade sees them; not shared with
    *     another walk.
    */
