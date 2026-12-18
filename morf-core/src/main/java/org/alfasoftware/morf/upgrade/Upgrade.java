@@ -50,6 +50,8 @@ import org.alfasoftware.morf.upgrade.UpgradePath.UpgradePathFactory;
 import org.alfasoftware.morf.upgrade.UpgradePath.UpgradePathFactoryImpl;
 import org.alfasoftware.morf.upgrade.UpgradePathFinder.NoUpgradePathExistsException;
 import org.alfasoftware.morf.upgrade.db.DatabaseUpgradeTableContribution;
+import org.alfasoftware.morf.upgrade.deferredindexes.DeferredIndexRegistryReader;
+import org.alfasoftware.morf.upgrade.deferredindexes.OutstandingDeferredIndexes;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 
@@ -77,8 +79,13 @@ public class Upgrade {
   private final DatabaseUpgradePathValidationService databaseUpgradePathValidationService;
   private final GraphBasedUpgradeBuilderFactory graphBasedUpgradeBuilderFactory;
   private final UpgradeConfigAndContext upgradeConfigAndContext;
+  private final DeferredIndexRegistryReader deferredIndexRegistryReader;
 
 
+  /**
+   * Creates an upgrade of the schema the connection resources point at. Its outstanding deferred indexes are read with
+   * these connection resources.
+   */
   public Upgrade(
       ConnectionResources connectionResources,
       UpgradePathFactory upgradePathFactory,
@@ -88,6 +95,27 @@ public class Upgrade {
       DatabaseUpgradePathValidationService databaseUpgradePathValidationService,
       GraphBasedUpgradeBuilderFactory graphBasedUpgradeBuilderFactory,
       UpgradeConfigAndContext upgradeConfigAndContext) {
+    this(connectionResources, upgradePathFactory, upgradeStatusTableService, viewChangesDeploymentHelper, viewDeploymentValidator,
+      databaseUpgradePathValidationService, graphBasedUpgradeBuilderFactory, upgradeConfigAndContext,
+      new DeferredIndexRegistryReader(connectionResources));
+  }
+
+
+  /**
+   * Constructor with the reader of the outstanding deferred indexes.
+   *
+   * @param deferredIndexRegistryReader reads the outstanding deferred indexes of the schema being upgraded.
+   */
+  Upgrade(
+      ConnectionResources connectionResources,
+      UpgradePathFactory upgradePathFactory,
+      UpgradeStatusTableService upgradeStatusTableService,
+      ViewChangesDeploymentHelper viewChangesDeploymentHelper,
+      ViewDeploymentValidator viewDeploymentValidator,
+      DatabaseUpgradePathValidationService databaseUpgradePathValidationService,
+      GraphBasedUpgradeBuilderFactory graphBasedUpgradeBuilderFactory,
+      UpgradeConfigAndContext upgradeConfigAndContext,
+      DeferredIndexRegistryReader deferredIndexRegistryReader) {
     super();
     this.connectionResources = connectionResources;
     this.upgradePathFactory = upgradePathFactory;
@@ -97,6 +125,7 @@ public class Upgrade {
     this.databaseUpgradePathValidationService = databaseUpgradePathValidationService;
     this.graphBasedUpgradeBuilderFactory = graphBasedUpgradeBuilderFactory;
     this.upgradeConfigAndContext = upgradeConfigAndContext;
+    this.deferredIndexRegistryReader = deferredIndexRegistryReader;
   }
 
 
@@ -231,6 +260,10 @@ public class Upgrade {
       }
     }
 
+    // Outstanding deferred indexes are part of the schema earlier upgrades declared, even before they are built
+    OutstandingDeferredIndexes outstandingDeferredIndexes = deferredIndexRegistryReader.read(sourceSchema, dataSource);
+    sourceSchema = outstandingDeferredIndexes.getSourceSchema();
+
     // -- Get the current UUIDs and deployed views...
     log.info("Examining current views");    //
     ExistingViewStateLoader existingViewState = new ExistingViewStateLoader(dialect, new ExistingViewHashLoader(dataSource, dialect), viewDeploymentValidator);
@@ -277,7 +310,7 @@ public class Upgrade {
         public void writeSql(Collection<String> sql) {
           upgradeStatements.addAll(sql);
         }
-      }, SqlDialect.IdTable.withPrefix(dialect, "temp_id_"));
+      }, SqlDialect.IdTable.withPrefix(dialect, "temp_id_"), outstandingDeferredIndexes.newSession());
       upgrader.preUpgrade();
       schemaChangeSequence.applyTo(upgrader);
       upgrader.postUpgrade();
@@ -309,7 +342,8 @@ public class Upgrade {
         connectionResources,
         upgradeConfigAndContext,
         schemaChangeSequence,
-        viewChanges);
+        viewChanges,
+        outstandingDeferredIndexes.newSession());
     }
 
     // Build the actual upgrade path

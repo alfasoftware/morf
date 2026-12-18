@@ -7,6 +7,7 @@ import java.util.UUID;
 import org.alfasoftware.morf.jdbc.SqlDialect;
 import org.alfasoftware.morf.metadata.Schema;
 import org.alfasoftware.morf.metadata.Table;
+import org.alfasoftware.morf.upgrade.deferredindexes.DeferredIndexSession;
 
 /**
  * Graph Based Upgrade implementation of the {@link SchemaChangeVisitor} which
@@ -32,7 +33,22 @@ class GraphBasedUpgradeSchemaChangeVisitor extends AbstractSchemaChangeVisitor i
    *                       upgrade for which the visitor will generate statements
    */
   GraphBasedUpgradeSchemaChangeVisitor(Schema currentSchema, UpgradeConfigAndContext upgradeConfigAndContext, SqlDialect sqlDialect, Table idTable, Map<String, GraphBasedUpgradeNode> upgradeNodes) {
-    super(currentSchema, upgradeConfigAndContext, sqlDialect, idTable);
+    this(currentSchema, upgradeConfigAndContext, sqlDialect, idTable, new DeferredIndexSession(), upgradeNodes);
+  }
+
+
+  /**
+   * Constructor for an upgrade with outstanding deferred indexes.
+   * @param currentSchema schema prior to upgrade step.
+   * @param upgradeConfigAndContext upgrade config
+   * @param sqlDialect   dialect to generate statements for the target database.
+   * @param idTable      table for id generation.
+   * @param deferredIndexSession the outstanding deferred indexes, for this walk of the upgrade only.
+   * @param upgradeNodes all the {@link GraphBasedUpgradeNode} instances in the
+   *                       upgrade for which the visitor will generate statements
+   */
+  GraphBasedUpgradeSchemaChangeVisitor(Schema currentSchema, UpgradeConfigAndContext upgradeConfigAndContext, SqlDialect sqlDialect, Table idTable, DeferredIndexSession deferredIndexSession, Map<String, GraphBasedUpgradeNode> upgradeNodes) {
+    super(currentSchema, upgradeConfigAndContext, sqlDialect, idTable, deferredIndexSession);
     this.currentSchema = currentSchema;
     this.sqlDialect = sqlDialect;
     this.upgradeNodes = upgradeNodes;
@@ -98,6 +114,23 @@ class GraphBasedUpgradeSchemaChangeVisitor extends AbstractSchemaChangeVisitor i
     GraphBasedUpgradeSchemaChangeVisitor create(Schema currentSchema, UpgradeConfigAndContext upgradeConfigAndContext, SqlDialect sqlDialect, Table idTable,
                                                 Map<String, GraphBasedUpgradeNode> upgradeNodes) {
       return new GraphBasedUpgradeSchemaChangeVisitor(currentSchema, upgradeConfigAndContext, sqlDialect, idTable, upgradeNodes);
+    }
+
+
+    /**
+     * Creates {@link GraphBasedUpgradeSchemaChangeVisitor} instance for an upgrade with outstanding deferred indexes.
+     * @param currentSchema schema prior to upgrade step
+     * @param upgradeConfigAndContext upgrade config
+     * @param sqlDialect   dialect to generate statements for the target database
+     * @param idTable      table for id generation
+     * @param deferredIndexSession the outstanding deferred indexes, for this walk of the upgrade only
+     * @param upgradeNodes all the {@link GraphBasedUpgradeNode} instances in the upgrade for
+     *                       which the visitor will generate statements
+     * @return new {@link GraphBasedUpgradeSchemaChangeVisitor} instance
+     */
+    GraphBasedUpgradeSchemaChangeVisitor create(Schema currentSchema, UpgradeConfigAndContext upgradeConfigAndContext, SqlDialect sqlDialect, Table idTable,
+                                                DeferredIndexSession deferredIndexSession, Map<String, GraphBasedUpgradeNode> upgradeNodes) {
+      return new GraphBasedUpgradeSchemaChangeVisitor(currentSchema, upgradeConfigAndContext, sqlDialect, idTable, deferredIndexSession, upgradeNodes);
     }
   }
 }

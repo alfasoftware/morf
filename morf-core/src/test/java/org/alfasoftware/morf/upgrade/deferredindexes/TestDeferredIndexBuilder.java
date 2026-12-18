@@ -1,0 +1,400 @@
+/* Copyright 2026 Alfa Financial Software
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.alfasoftware.morf.upgrade.deferredindexes;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.List;
+import java.util.Optional;
+
+import javax.sql.DataSource;
+
+import org.alfasoftware.morf.jdbc.RuntimeSqlException;
+import org.alfasoftware.morf.jdbc.SqlDialect;
+import org.alfasoftware.morf.metadata.Index;
+import org.alfasoftware.morf.metadata.Table;
+import org.junit.Before;
+import org.junit.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
+
+/**
+ * Tests for {@link DeferredIndexBuilder}.
+ *
+ * @author Copyright (c) Alfa Financial Software Limited. 2026
+ */
+public class TestDeferredIndexBuilder {
+
+  private final DataSource dataSource = mock(DataSource.class);
+  private final Connection connection = mock(Connection.class);
+  private final Statement statement = mock(Statement.class);
+  private final SqlDialect dialect = mock(SqlDialect.class);
+  private final DeferredIndexesDAO dao = mock(DeferredIndexesDAO.class);
+  private final DeferredIndexBuilder builder = new DeferredIndexBuilder(dataSource, dialect, dao, 3);
+
+
+  /**
+   * Connections come from the data source; the dialect builds with CREATE and drops with DROP.
+   */
+  @Before
+  public void setUp() throws SQLException {
+    when(dataSource.getConnection()).thenReturn(connection);
+    when(connection.createStatement()).thenReturn(statement);
+    when(dialect.deferredIndexDeploymentStatements(any(Table.class), any(Index.class))).thenReturn(List.of("CREATE"));
+    when(dialect.deferredIndexDropStatements(any(Table.class), any(Index.class))).thenReturn(List.of("DROP"));
+  }
+
+
+  /**
+   * An index that is no longer outstanding needs nothing, not even a connection.
+   */
+  @Test
+  public void testRowGone() {
+    // given
+    when(dao.find("Customer", "Customer_1")).thenReturn(Optional.empty());
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.NOT_PENDING, outcome);
+    verifyNoInteractions(dataSource);
+  }
+
+
+  /**
+   * A parked index is not built until it is un-parked.
+   */
+  @Test
+  public void testRowParked() {
+    // given
+    givenRow(DeferredIndexStatus.PARKED, 3);
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.NOT_PENDING, outcome);
+    verifyNoInteractions(dataSource);
+  }
+
+
+  /**
+   * An index already in the database (built by a run that did not get to delete its row, or by hand) is not built
+   * again: its row is deleted.
+   */
+  @Test
+  public void testAlreadyValid() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.of(true));
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.ALREADY_BUILT, outcome);
+    verify(statement, never()).execute(anyString());
+    verify(dao).delete("Customer", "Customer_1");
+  }
+
+
+  /**
+   * An absent index is built, then its row is deleted.
+   */
+  @Test
+  public void testAbsentBuilt() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty());
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.BUILT, outcome);
+    InOrder order = inOrder(statement, dao);
+    order.verify(statement).execute("CREATE");
+    order.verify(dao).delete("Customer", "Customer_1");
+    verify(statement, never()).execute("DROP");
+    verify(connection).close();
+  }
+
+
+  /**
+   * The index the dialect builds has the name, uniqueness and columns of the row, on the row's table.
+   */
+  @Test
+  public void testBuildsIndexOfRow() {
+    // given
+    when(dao.find("Customer", "Customer_1")).thenReturn(Optional.of(
+      new DeferredIndex(1L, "Customer", "Customer_1", true, List.of("surname", "postcode"), DeferredIndexStatus.PENDING, 0, 0L, null, null)));
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty());
+
+    // when
+    builder.build("Customer", "Customer_1");
+
+    // then
+    ArgumentCaptor<Table> table = ArgumentCaptor.forClass(Table.class);
+    ArgumentCaptor<Index> index = ArgumentCaptor.forClass(Index.class);
+    verify(dialect).deferredIndexDeploymentStatements(table.capture(), index.capture());
+    assertEquals("Customer", table.getValue().getName());
+    assertEquals("Customer_1", index.getValue().getName());
+    assertEquals(true, index.getValue().isUnique());
+    assertEquals(List.of("surname", "postcode"), index.getValue().columnNames());
+  }
+
+
+  /**
+   * An invalid index another session is building is left alone, and no attempt is counted.
+   */
+  @Test
+  public void testInvalidWhileAnotherBuildRuns() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.of(false));
+    when(dialect.isIndexBuildInProgress(connection, "Customer", "Customer_1")).thenReturn(Optional.of(true));
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.BUSY, outcome);
+    verify(statement, never()).execute(anyString());
+    verify(dao, never()).recordFailure(anyString(), anyString(), any(DeferredIndexStatus.class), anyString());
+    verify(dao, never()).delete(anyString(), anyString());
+  }
+
+
+  /**
+   * An invalid index left by a failed build is dropped and built again.
+   */
+  @Test
+  public void testInvalidRebuilt() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 1);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.of(false));
+    when(dialect.isIndexBuildInProgress(connection, "Customer", "Customer_1")).thenReturn(Optional.of(false));
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.BUILT, outcome);
+    InOrder order = inOrder(statement, dao);
+    order.verify(statement).execute("DROP");
+    order.verify(statement).execute("CREATE");
+    order.verify(dao).delete("Customer", "Customer_1");
+  }
+
+
+  /**
+   * A build that finds the index name taken lost a race with another build: it is busy, not failed.
+   */
+  @Test
+  public void testAlreadyExistsIsBusy() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty());
+    SQLException failure = new SQLException("already exists", "42P07");
+    when(statement.execute("CREATE")).thenThrow(failure);
+    when(dialect.isIndexAlreadyExistsFailure(failure)).thenReturn(true);
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.BUSY, outcome);
+    verify(dao, never()).recordFailure(anyString(), anyString(), any(DeferredIndexStatus.class), anyString());
+    verify(statement, never()).execute("DROP");
+  }
+
+
+  /**
+   * A failed build is counted, its leftover is dropped at once, and the index stays pending for a retry.
+   */
+  @Test
+  public void testFailureRetried() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty(), Optional.of(false));
+    when(statement.execute("CREATE")).thenThrow(new SQLException("lock timeout", "55P03"));
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.FAILED, outcome);
+    verify(statement).execute("DROP");
+    verify(dao).recordFailure("Customer", "Customer_1", DeferredIndexStatus.PENDING, "lock timeout");
+    verify(dao, never()).delete(anyString(), anyString());
+  }
+
+
+  /**
+   * A failure that leaves nothing behind needs no drop.
+   */
+  @Test
+  public void testFailureWithoutLeftover() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty());
+    when(statement.execute("CREATE")).thenThrow(new SQLException("lock timeout", "55P03"));
+
+    // when
+    builder.build("Customer", "Customer_1");
+
+    // then
+    verify(statement, never()).execute("DROP");
+  }
+
+
+  /**
+   * A failure retrying cannot fix parks the index at once.
+   */
+  @Test
+  public void testNonRetryableFailureParks() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty());
+    SQLException failure = new SQLException("duplicate keys", "23505");
+    when(statement.execute("CREATE")).thenThrow(failure);
+    when(dialect.isNonRetryableIndexBuildFailure(failure)).thenReturn(true);
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.PARKED, outcome);
+    verify(dao).recordFailure("Customer", "Customer_1", DeferredIndexStatus.PARKED, "duplicate keys");
+  }
+
+
+  /**
+   * The failure that uses up the last attempt parks the index.
+   */
+  @Test
+  public void testLastAttemptParks() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 2);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty());
+    when(statement.execute("CREATE")).thenThrow(new SQLException("lock timeout", "55P03"));
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.PARKED, outcome);
+    verify(dao).recordFailure("Customer", "Customer_1", DeferredIndexStatus.PARKED, "lock timeout");
+  }
+
+
+  /**
+   * On a dialect whose build cannot run in a transaction, the connection is switched to autocommit and switched back.
+   */
+  @Test
+  public void testAutoCommitSetAndRestored() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.deferredIndexBuildRequiresAutoCommit()).thenReturn(true);
+    when(connection.getAutoCommit()).thenReturn(false);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty());
+
+    // when
+    builder.build("Customer", "Customer_1");
+
+    // then
+    InOrder order = inOrder(connection, statement);
+    order.verify(connection).setAutoCommit(true);
+    order.verify(statement).execute("CREATE");
+    order.verify(connection).setAutoCommit(false);
+    order.verify(connection).close();
+  }
+
+
+  /**
+   * Other dialects leave the connection's autocommit alone.
+   */
+  @Test
+  public void testAutoCommitUntouched() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty());
+
+    // when
+    builder.build("Customer", "Customer_1");
+
+    // then
+    verify(connection, never()).setAutoCommit(any(Boolean.class));
+  }
+
+
+  /**
+   * An unexpected error, such as the catalogue not being readable, reaches the caller; the connection is still
+   * restored and closed.
+   */
+  @Test
+  public void testUnexpectedErrorPropagates() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.deferredIndexBuildRequiresAutoCommit()).thenReturn(true);
+    when(connection.getAutoCommit()).thenReturn(false);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenThrow(new RuntimeSqlException(new SQLException("catalogue unreadable")));
+
+    // when / then
+    assertThrows(RuntimeSqlException.class, () -> builder.build("Customer", "Customer_1"));
+    verify(connection).setAutoCommit(false);
+    verify(connection).close();
+    verify(dao, never()).recordFailure(anyString(), anyString(), any(DeferredIndexStatus.class), anyString());
+  }
+
+
+  /**
+   * A connection that cannot be opened reaches the caller.
+   */
+  @Test
+  public void testNoConnection() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dataSource.getConnection()).thenThrow(new SQLException("database down"));
+
+    // when / then
+    assertThrows(RuntimeSqlException.class, () -> builder.build("Customer", "Customer_1"));
+    verify(dao, never()).recordFailure(anyString(), anyString(), any(DeferredIndexStatus.class), eq("database down"));
+  }
+
+
+  /**
+   * Gives the DAO a row for Customer_1 on Customer.
+   */
+  private void givenRow(DeferredIndexStatus status, int attempts) {
+    when(dao.find("Customer", "Customer_1")).thenReturn(Optional.of(
+      new DeferredIndex(1L, "Customer", "Customer_1", false, List.of("surname"), status, attempts, 0L, null, null)));
+  }
+}

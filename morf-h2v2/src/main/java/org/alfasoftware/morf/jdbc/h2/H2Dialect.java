@@ -18,6 +18,10 @@ package org.alfasoftware.morf.jdbc.h2;
 import static org.alfasoftware.morf.metadata.SchemaUtils.namesOfColumns;
 import static org.alfasoftware.morf.metadata.SchemaUtils.primaryKeysForTable;
 
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -26,6 +30,7 @@ import java.util.List;
 import java.util.Optional;
 
 import org.alfasoftware.morf.jdbc.DatabaseType;
+import org.alfasoftware.morf.jdbc.RuntimeSqlException;
 import org.alfasoftware.morf.jdbc.SqlDialect;
 import org.alfasoftware.morf.metadata.Column;
 import org.alfasoftware.morf.metadata.DataType;
@@ -61,6 +66,15 @@ class H2Dialect extends SqlDialect {
   public static final String TEMPORARY_TABLE_PREFIX = "TEMP_";
   public static final String SYSTEM_SEQUENCE_PREFIX = "SYSTEM_SEQUENCE_";
 
+  /** H2 error code of a duplicate key. */
+  private static final int DUPLICATE_KEY = 23505;
+
+  /** H2 error code of a missing column. */
+  private static final int COLUMN_NOT_FOUND = 42122;
+
+  /** H2 error code of an index name already in use. */
+  private static final int INDEX_ALREADY_EXISTS = 42111;
+
 
 
   /**
@@ -69,6 +83,63 @@ class H2Dialect extends SqlDialect {
    */
   public H2Dialect(String schemaName) {
     super(schemaName);
+  }
+
+
+  /**
+   * Supported so that the feature can be exercised in tests and local development. H2 builds the index with an ordinary
+   * CREATE INDEX.
+   *
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#supportsDeferredIndexCreation()
+   */
+  @Override
+  public boolean supportsDeferredIndexCreation() {
+    return true;
+  }
+
+
+  /**
+   * Reads INFORMATION_SCHEMA.INDEXES. H2 has no unusable indexes, so an index that exists is valid.
+   *
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#isIndexValid(java.sql.Connection, java.lang.String, java.lang.String)
+   */
+  @Override
+  public Optional<Boolean> isIndexValid(Connection connection, String tableName, String indexName) {
+    boolean inSchema = StringUtils.isNotBlank(getSchemaName());
+    String sql = "SELECT 1 FROM INFORMATION_SCHEMA.INDEXES WHERE UPPER(TABLE_NAME) = ? AND UPPER(INDEX_NAME) = ?"
+        + (inSchema ? " AND UPPER(TABLE_SCHEMA) = ?" : "");
+    try (PreparedStatement statement = connection.prepareStatement(sql)) {
+      statement.setString(1, tableName.toUpperCase());
+      statement.setString(2, indexName.toUpperCase());
+      if (inSchema) {
+        statement.setString(3, getSchemaName().toUpperCase());
+      }
+      try (ResultSet resultSet = statement.executeQuery()) {
+        return resultSet.next() ? Optional.of(true) : Optional.empty();
+      }
+    } catch (SQLException e) {
+      throw new RuntimeSqlException("Error reading whether index [" + indexName + "] on table [" + tableName + "] exists", e);
+    }
+  }
+
+
+  /**
+   * Duplicate keys for a unique index (23505) and a missing column (42122) cannot be fixed by retrying.
+   *
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#isNonRetryableIndexBuildFailure(java.sql.SQLException)
+   */
+  @Override
+  public boolean isNonRetryableIndexBuildFailure(SQLException failure) {
+    return failure.getErrorCode() == DUPLICATE_KEY || failure.getErrorCode() == COLUMN_NOT_FOUND;
+  }
+
+
+  /**
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#isIndexAlreadyExistsFailure(java.sql.SQLException)
+   */
+  @Override
+  public boolean isIndexAlreadyExistsFailure(SQLException failure) {
+    return failure.getErrorCode() == INDEX_ALREADY_EXISTS;
   }
 
 

@@ -1,11 +1,15 @@
 package org.alfasoftware.morf.upgrade;
 
+import static org.alfasoftware.morf.metadata.SchemaUtils.index;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
@@ -20,8 +24,10 @@ import org.alfasoftware.morf.metadata.Table;
 import org.alfasoftware.morf.upgrade.GraphBasedUpgradeBuilder.GraphBasedUpgradeBuilderFactory;
 import org.alfasoftware.morf.upgrade.GraphBasedUpgradeSchemaChangeVisitor.GraphBasedUpgradeSchemaChangeVisitorFactory;
 import org.alfasoftware.morf.upgrade.GraphBasedUpgradeScriptGenerator.GraphBasedUpgradeScriptGeneratorFactory;
+import org.alfasoftware.morf.upgrade.deferredindexes.DeferredIndexSession;
 import org.junit.Before;
 import org.junit.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
@@ -108,6 +114,28 @@ public class TestGraphBasedUpgradeBuilder {
 
     builder = new GraphBasedUpgradeBuilder(visitorFactory, scriptGeneratorFactory, drawIOGraphPrinter, sourceSchema, targetSchema,
         connectionResources, upgradeConfigAndContext, schemaChangeSequence, viewChanges);
+  }
+
+
+  /**
+   * Each graph built walks the upgrade with its own copy of the session, because the walk changes it.
+   */
+  @Test
+  public void testVisitorGetsCopyOfSession() {
+    // given
+    DeferredIndexSession session = new DeferredIndexSession();
+    session.register("t1", index("t1_1").deferred().columns("c"));
+    GraphBasedUpgradeBuilder sessionBuilder = new GraphBasedUpgradeBuilder(visitorFactory, scriptGeneratorFactory, drawIOGraphPrinter, sourceSchema, targetSchema,
+        connectionResources, upgradeConfigAndContext, schemaChangeSequence, viewChanges, session);
+
+    // when
+    sessionBuilder.prepareGraphBasedUpgrade(initialisationSql);
+
+    // then
+    ArgumentCaptor<DeferredIndexSession> visitorSession = ArgumentCaptor.forClass(DeferredIndexSession.class);
+    verify(visitorFactory).create(eq(sourceSchema), eq(upgradeConfigAndContext), eq(sqlDialect), any(Table.class), visitorSession.capture(), anyMap());
+    assertNotSame(session, visitorSession.getValue());
+    assertTrue(visitorSession.getValue().isOutstanding("t1", "t1_1"));
   }
 
 
