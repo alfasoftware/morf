@@ -15,7 +15,12 @@
 
 package org.alfasoftware.morf.upgrade.deferredindexes;
 
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
 import java.util.List;
+
+import javax.sql.DataSource;
 
 /**
  * Registry rows for tests outside this package.
@@ -32,5 +37,20 @@ public final class DeferredIndexFixtures {
    */
   public DeferredIndex outstanding(String tableName, String indexName, String... columnNames) {
     return new DeferredIndex(1L, tableName, indexName, false, List.of(columnNames), DeferredIndexStatus.PENDING, 0, 0L, null, null);
+  }
+
+
+  /**
+   * @param dataSourcesUsed receives the data source of each read.
+   * @param rows the registry rows every read returns.
+   * @return a registry reader that reads the rows, whatever the data source, and records the data sources it is given.
+   */
+  public DeferredIndexRegistryReader reader(List<DataSource> dataSourcesUsed, DeferredIndex... rows) {
+    DeferredIndexesDAO dao = mock(DeferredIndexesDAO.class);
+    when(dao.findAll()).thenReturn(List.of(rows));
+    return new DeferredIndexRegistryReader(dataSource -> {
+      dataSourcesUsed.add(dataSource);
+      return dao;
+    });
   }
 }
