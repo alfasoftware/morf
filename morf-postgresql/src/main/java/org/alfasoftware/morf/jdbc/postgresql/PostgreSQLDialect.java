@@ -8,6 +8,9 @@ import static org.alfasoftware.morf.sql.SqlUtils.field;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -19,6 +22,7 @@ import java.util.StringJoiner;
 import org.alfasoftware.morf.jdbc.DatabaseMetaDataProvider;
 import org.alfasoftware.morf.jdbc.DatabaseType;
 import org.alfasoftware.morf.jdbc.NamedParameterPreparedStatement;
+import org.alfasoftware.morf.jdbc.RuntimeSqlException;
 import org.alfasoftware.morf.jdbc.SqlDialect;
 import org.alfasoftware.morf.metadata.Column;
 import org.alfasoftware.morf.metadata.DataType;
@@ -67,6 +71,18 @@ import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
 
 class PostgreSQLDialect extends SqlDialect {
+
+  /** SQL state of a unique key violation. */
+  private static final String UNIQUE_VIOLATION = "23505";
+
+  /** SQL state of a reference to a column that does not exist. */
+  private static final String UNDEFINED_COLUMN = "42703";
+
+  /** SQL state of a reference to a table or view that does not exist. */
+  private static final String UNDEFINED_TABLE = "42P01";
+
+  /** SQL state of creating a relation, such as an index, whose name is taken. */
+  private static final String DUPLICATE_TABLE = "42P07";
 
   public PostgreSQLDialect(String schemaName) {
    super(schemaName);
@@ -941,6 +957,144 @@ class PostgreSQLDialect extends SqlDialect {
 
   private String addIndexComment(String indexName) {
     return "COMMENT ON INDEX " + indexName + " IS '"+REAL_NAME_COMMENT_LABEL+":[" + indexName + "]'";
+  }
+
+
+  /**
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#supportsDeferredIndexCreation()
+   */
+  @Override
+  public boolean supportsDeferredIndexCreation() {
+    return true;
+  }
+
+
+  /**
+   * Builds the index concurrently, so that writes to the table go on during the build, and records its real name in
+   * the index comment as {@link #addIndexStatements(Table, Index)} does. The comment is schema qualified because the
+   * build runs on a pooled connection whose search path may not include the schema; the index itself is always created
+   * in the schema of its table.
+   *
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#deferredIndexDeploymentStatements(org.alfasoftware.morf.metadata.Table, org.alfasoftware.morf.metadata.Index)
+   */
+  @Override
+  public Collection<String> deferredIndexDeploymentStatements(Table table, Index index) {
+    return ImmutableList.of(
+      "CREATE " + (index.isUnique() ? "UNIQUE " : "") + "INDEX CONCURRENTLY " + index.getName()
+        + " ON " + schemaNamePrefix(table) + table.getName() + " (" + Joiner.on(", ").join(index.columnNames()) + ")",
+      "COMMENT ON INDEX " + schemaNamePrefix(table) + index.getName() + " IS '" + REAL_NAME_COMMENT_LABEL + ":[" + index.getName() + "]'");
+  }
+
+
+  /**
+   * Drops the index concurrently, so that writes to the table go on, and only if it exists.
+   *
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#deferredIndexDropStatements(org.alfasoftware.morf.metadata.Table, org.alfasoftware.morf.metadata.Index)
+   */
+  @Override
+  public Collection<String> deferredIndexDropStatements(Table table, Index index) {
+    return ImmutableList.of("DROP INDEX CONCURRENTLY IF EXISTS " + schemaNamePrefix(table) + index.getName());
+  }
+
+
+  /**
+   * CREATE INDEX CONCURRENTLY and DROP INDEX CONCURRENTLY cannot run inside a transaction.
+   *
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#deferredIndexBuildRequiresAutoCommit()
+   */
+  @Override
+  public boolean deferredIndexBuildRequiresAutoCommit() {
+    return true;
+  }
+
+
+  /**
+   * Reads {@code pg_index.indisvalid}, which is false for an index a failed concurrent build left behind.
+   *
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#isIndexValid(java.sql.Connection, java.lang.String, java.lang.String)
+   */
+  @Override
+  public Optional<Boolean> isIndexValid(Connection connection, String tableName, String indexName) {
+    String sql = "SELECT i.indisvalid FROM pg_index i"
+        + " JOIN pg_class ic ON ic.oid = i.indexrelid"
+        + " JOIN pg_class tc ON tc.oid = i.indrelid"
+        + " JOIN pg_namespace n ON n.oid = ic.relnamespace"
+        + " WHERE lower(ic.relname) = lower(?) AND lower(tc.relname) = lower(?) AND " + indexSchemaCondition();
+    try (PreparedStatement statement = connection.prepareStatement(sql)) {
+      setIndexQueryParameters(statement, tableName, indexName);
+      try (ResultSet resultSet = statement.executeQuery()) {
+        return resultSet.next() ? Optional.of(resultSet.getBoolean(1)) : Optional.empty();
+      }
+    } catch (SQLException e) {
+      throw new RuntimeSqlException("Error reading whether index [" + indexName + "] on table [" + tableName + "] is valid", e);
+    }
+  }
+
+
+  /**
+   * Reads {@code pg_stat_progress_create_index}, which lists the index builds running in any session. The view exists
+   * from PostgreSQL 12; on earlier versions whether a build is running cannot be told.
+   *
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#isIndexBuildInProgress(java.sql.Connection, java.lang.String, java.lang.String)
+   */
+  @Override
+  public Optional<Boolean> isIndexBuildInProgress(Connection connection, String tableName, String indexName) {
+    String sql = "SELECT 1 FROM pg_stat_progress_create_index p"
+        + " JOIN pg_class ic ON ic.oid = p.index_relid"
+        + " JOIN pg_class tc ON tc.oid = p.relid"
+        + " JOIN pg_namespace n ON n.oid = ic.relnamespace"
+        + " WHERE lower(ic.relname) = lower(?) AND lower(tc.relname) = lower(?) AND " + indexSchemaCondition();
+    try (PreparedStatement statement = connection.prepareStatement(sql)) {
+      setIndexQueryParameters(statement, tableName, indexName);
+      try (ResultSet resultSet = statement.executeQuery()) {
+        return Optional.of(resultSet.next());
+      }
+    } catch (SQLException e) {
+      if (UNDEFINED_TABLE.equals(e.getSQLState())) {
+        return Optional.empty();
+      }
+      throw new RuntimeSqlException("Error reading whether index [" + indexName + "] on table [" + tableName + "] is being built", e);
+    }
+  }
+
+
+  /**
+   * Duplicate keys for a unique index (23505) and a missing column (42703) cannot be fixed by retrying.
+   *
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#isNonRetryableIndexBuildFailure(java.sql.SQLException)
+   */
+  @Override
+  public boolean isNonRetryableIndexBuildFailure(SQLException failure) {
+    return UNIQUE_VIOLATION.equals(failure.getSQLState()) || UNDEFINED_COLUMN.equals(failure.getSQLState());
+  }
+
+
+  /**
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#isIndexAlreadyExistsFailure(java.sql.SQLException)
+   */
+  @Override
+  public boolean isIndexAlreadyExistsFailure(SQLException failure) {
+    return DUPLICATE_TABLE.equals(failure.getSQLState());
+  }
+
+
+  /**
+   * @return the condition on {@code n.nspname} that keeps the configured schema, or the current one.
+   */
+  private String indexSchemaCondition() {
+    return StringUtils.isEmpty(getSchemaName()) ? "n.nspname = current_schema()" : "lower(n.nspname) = lower(?)";
+  }
+
+
+  /**
+   * Sets the index, table and, if configured, schema parameters of a catalogue query.
+   */
+  private void setIndexQueryParameters(PreparedStatement statement, String tableName, String indexName) throws SQLException {
+    statement.setString(1, indexName);
+    statement.setString(2, tableName);
+    if (!StringUtils.isEmpty(getSchemaName())) {
+      statement.setString(3, getSchemaName());
+    }
   }
 
 

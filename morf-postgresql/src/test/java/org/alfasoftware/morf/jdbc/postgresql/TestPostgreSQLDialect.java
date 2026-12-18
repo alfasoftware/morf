@@ -837,6 +837,53 @@ public class TestPostgreSQLDialect extends AbstractSqlDialectTest {
 
 
   /**
+   * @see org.alfasoftware.morf.jdbc.AbstractSqlDialectTest#expectedSupportsDeferredIndexCreation()
+   */
+  @Override
+  protected boolean expectedSupportsDeferredIndexCreation() {
+    return true;
+  }
+
+
+  /**
+   * @see org.alfasoftware.morf.jdbc.AbstractSqlDialectTest#expectedDeferredIndexDeploymentStatementsOnSingleColumn()
+   */
+  @Override
+  protected List<String> expectedDeferredIndexDeploymentStatementsOnSingleColumn() {
+    return Arrays.asList("CREATE INDEX CONCURRENTLY indexName ON testschema.Test (id)",
+                         "COMMENT ON INDEX testschema.indexName IS '"+PostgreSQLDialect.REAL_NAME_COMMENT_LABEL+":[indexName]'");
+  }
+
+
+  /**
+   * @see org.alfasoftware.morf.jdbc.AbstractSqlDialectTest#expectedDeferredIndexDeploymentStatementsUnique()
+   */
+  @Override
+  protected List<String> expectedDeferredIndexDeploymentStatementsUnique() {
+    return Arrays.asList("CREATE UNIQUE INDEX CONCURRENTLY indexName ON testschema.Test (id)",
+                         "COMMENT ON INDEX testschema.indexName IS '"+PostgreSQLDialect.REAL_NAME_COMMENT_LABEL+":[indexName]'");
+  }
+
+
+  /**
+   * @see org.alfasoftware.morf.jdbc.AbstractSqlDialectTest#expectedDeferredIndexDropStatements()
+   */
+  @Override
+  protected List<String> expectedDeferredIndexDropStatements() {
+    return Arrays.asList("DROP INDEX CONCURRENTLY IF EXISTS testschema.indexName");
+  }
+
+
+  /**
+   * @see org.alfasoftware.morf.jdbc.AbstractSqlDialectTest#expectedDeferredIndexBuildRequiresAutoCommit()
+   */
+  @Override
+  protected boolean expectedDeferredIndexBuildRequiresAutoCommit() {
+    return true;
+  }
+
+
+  /**
    * @see org.alfasoftware.morf.jdbc.AbstractSqlDialectTest#expectedAlterColumnMakePrimaryStatements()
    */
   @Override

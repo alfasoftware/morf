@@ -4503,6 +4503,98 @@ public abstract class SqlDialect {
 
 
   /**
+   * Generates the SQL that builds a deferred index on an existing table after an upgrade, while the application runs.
+   * Dialects that support deferred index creation build it without blocking writes to the table where they can.
+   *
+   * @param table The existing table.
+   * @param index The deferred index.
+   * @return The SQL statements; by default those of {@link #addIndexStatements(Table, Index)}.
+   */
+  public Collection<String> deferredIndexDeploymentStatements(Table table, Index index) {
+    return addIndexStatements(table, index);
+  }
+
+
+  /**
+   * Generates the SQL that drops what a failed deferred index build left behind, while the application runs.
+   *
+   * @param table The table.
+   * @param index The index.
+   * @return The SQL statements; by default those of {@link #indexDropStatements(Table, Index)}.
+   */
+  public Collection<String> deferredIndexDropStatements(Table table, Index index) {
+    return indexDropStatements(table, index);
+  }
+
+
+  /**
+   * Indicates whether the statements of {@link #deferredIndexDeploymentStatements(Table, Index)} and
+   * {@link #deferredIndexDropStatements(Table, Index)} must run on a connection in autocommit mode, because they cannot
+   * run inside a transaction.
+   *
+   * @return true if the build needs an autocommit connection; false by default.
+   */
+  public boolean deferredIndexBuildRequiresAutoCommit() {
+    return false;
+  }
+
+
+  /**
+   * Reads whether an index on a table is in the database, and whether it is usable.
+   *
+   * @param connection The connection to read the catalogue with.
+   * @param tableName The table.
+   * @param indexName The index.
+   * @return empty if the index is not on the table (or the dialect cannot tell, which is the default); true if it is
+   *     usable; false if it is in the catalogue but not usable, for example left behind by a failed build.
+   */
+  public Optional<Boolean> isIndexValid(@SuppressWarnings("unused") Connection connection,
+                                        @SuppressWarnings("unused") String tableName,
+                                        @SuppressWarnings("unused") String indexName) {
+    return Optional.empty();
+  }
+
+
+  /**
+   * Reads whether another session is building an index on a table right now.
+   *
+   * @param connection The connection to read the catalogue with.
+   * @param tableName The table.
+   * @param indexName The index.
+   * @return whether a build is running, or empty if the dialect cannot tell, which is the default.
+   */
+  public Optional<Boolean> isIndexBuildInProgress(@SuppressWarnings("unused") Connection connection,
+                                                  @SuppressWarnings("unused") String tableName,
+                                                  @SuppressWarnings("unused") String indexName) {
+    return Optional.empty();
+  }
+
+
+  /**
+   * Indicates whether a failed index build cannot succeed by retrying, for example because a unique index has duplicate
+   * keys or a column is missing.
+   *
+   * @param failure The failure of the build.
+   * @return true if retrying cannot help; false by default.
+   */
+  public boolean isNonRetryableIndexBuildFailure(@SuppressWarnings("unused") SQLException failure) {
+    return false;
+  }
+
+
+  /**
+   * Indicates whether an index build failed because an index of that name already exists, for example because another
+   * build of it started in the meantime.
+   *
+   * @param failure The failure of the build.
+   * @return true if the index name is already in use; false by default.
+   */
+  public boolean isIndexAlreadyExistsFailure(@SuppressWarnings("unused") SQLException failure) {
+    return false;
+  }
+
+
+  /**
    * Convert a {@link WindowFunction} into standards compliant SQL.
    * @param windowFunctionField The field to convert
    * @return The resulting SQL
