@@ -89,18 +89,18 @@ final class DeferredIndexesStatements {
 
 
   /**
-   * @return every row, in registration order.
+   * @return every row, oldest first (ids are random, so they only break ties).
    */
   SelectStatement selectAll() {
-    return select().from(table()).orderBy(field(ID));
+    return select().from(table()).orderBy(field(CREATED_TIME), field(ID));
   }
 
 
   /**
-   * @return the PENDING rows, in registration order.
+   * @return the PENDING rows, oldest first.
    */
   SelectStatement selectPending() {
-    return select().from(table()).where(field(STATUS).eq(DeferredIndexStatus.PENDING.name())).orderBy(field(ID));
+    return select().from(table()).where(field(STATUS).eq(DeferredIndexStatus.PENDING.name())).orderBy(field(CREATED_TIME), field(ID));
   }
 
 
@@ -184,8 +184,9 @@ final class DeferredIndexesStatements {
 
 
   /**
-   * Counts a failed build attempt. The error message is bound to {@link #lastErrorParameter()}, rather than inlined,
-   * so that any text fits; pass it through {@link #truncateError(String)}.
+   * Counts a failed build attempt of a PENDING index; a row parked meanwhile, by a run that overlapped this one, is left
+   * as it is. The error message is bound to {@link #lastErrorParameter()}, rather than inlined, so that any text fits;
+   * pass it through {@link #truncateError(String)}.
    *
    * @param tableName the table.
    * @param indexName the index.
@@ -199,7 +200,7 @@ final class DeferredIndexesStatements {
           field(ATTEMPTS).plus(literal(1)).as(ATTEMPTS),
           literal(clock.getAsLong()).as(LAST_ATTEMPT_TIME),
           lastErrorParameter().as(LAST_ERROR))
-        .where(isIndex(tableName, indexName));
+        .where(and(isIndex(tableName, indexName), field(STATUS).eq(DeferredIndexStatus.PENDING.name())));
   }
 
 

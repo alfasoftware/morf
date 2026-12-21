@@ -62,7 +62,7 @@ class DeferredIndexesDAO {
 
 
   /**
-   * @return every outstanding index, in registration order.
+   * @return every outstanding index, oldest first.
    */
   List<DeferredIndex> findAll() {
     return query(statements.selectAll());
@@ -70,7 +70,7 @@ class DeferredIndexesDAO {
 
 
   /**
-   * @return the outstanding indexes waiting to be built, in registration order.
+   * @return the outstanding indexes waiting to be built, oldest first.
    */
   List<DeferredIndex> findPending() {
     return query(statements.selectPending());
@@ -97,6 +97,8 @@ class DeferredIndexesDAO {
 
 
   /**
+   * Counts a failed build attempt of a PENDING index; a row parked meanwhile is left as it is.
+   *
    * @param tableName the table.
    * @param indexName the index.
    * @param newStatus PENDING to retry, or PARKED to stop.

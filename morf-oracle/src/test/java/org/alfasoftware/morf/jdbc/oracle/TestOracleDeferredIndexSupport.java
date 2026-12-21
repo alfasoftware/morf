@@ -132,33 +132,98 @@ public class TestOracleDeferredIndexSupport {
 
 
   /**
-   * Duplicate keys and an invalid column cannot be fixed by retrying, including when a parallel build reports them
-   * through ORA-12801; other failures can.
+   * Duplicate keys for a unique index cannot be fixed by retrying.
    */
   @Test
-  public void testNonRetryableFailures() {
+  public void testDuplicateKeysNotRetried() {
     // given
-    OracleDialect dialect = new OracleDialect("testschema");
+    SQLException failure = new SQLException("ORA-01452: cannot CREATE UNIQUE INDEX; duplicate keys found", "72000", 1452);
 
-    // when / then
-    assertTrue(dialect.isNonRetryableIndexBuildFailure(new SQLException("ORA-01452: cannot CREATE UNIQUE INDEX; duplicate keys found", "72000", 1452)));
-    assertTrue(dialect.isNonRetryableIndexBuildFailure(new SQLException("ORA-00904: \"EMAIL\": invalid identifier", "42000", 904)));
-    assertTrue(dialect.isNonRetryableIndexBuildFailure(new SQLException("ORA-12801: error signaled in parallel query server P000\nORA-01452: cannot CREATE UNIQUE INDEX; duplicate keys found", "72000", 12801)));
-    assertFalse(dialect.isNonRetryableIndexBuildFailure(new SQLException("ORA-00054: resource busy", "61000", 54)));
+    // when
+    boolean nonRetryable = new OracleDialect("testschema").isNonRetryableIndexBuildFailure(failure);
+
+    // then
+    assertTrue(nonRetryable);
   }
 
 
   /**
-   * A name already used by an object means another build got there first.
+   * A missing column cannot be fixed by retrying.
    */
   @Test
-  public void testIndexAlreadyExistsFailure() {
+  public void testInvalidColumnNotRetried() {
     // given
-    OracleDialect dialect = new OracleDialect("testschema");
+    SQLException failure = new SQLException("ORA-00904: \"EMAIL\": invalid identifier", "42000", 904);
 
-    // when / then
-    assertTrue(dialect.isIndexAlreadyExistsFailure(new SQLException("ORA-00955: name is already used by an existing object", "42000", 955)));
-    assertFalse(dialect.isIndexAlreadyExistsFailure(new SQLException("ORA-01452: cannot CREATE UNIQUE INDEX; duplicate keys found", "72000", 1452)));
+    // when
+    boolean nonRetryable = new OracleDialect("testschema").isNonRetryableIndexBuildFailure(failure);
+
+    // then
+    assertTrue(nonRetryable);
+  }
+
+
+  /**
+   * Duplicate keys reported by a parallel build inside ORA-12801 cannot be fixed by retrying either.
+   */
+  @Test
+  public void testDuplicateKeysFromParallelBuildNotRetried() {
+    // given
+    SQLException failure = new SQLException("ORA-12801: error signaled in parallel query server P000\nORA-01452: cannot CREATE UNIQUE INDEX; duplicate keys found", "72000", 12801);
+
+    // when
+    boolean nonRetryable = new OracleDialect("testschema").isNonRetryableIndexBuildFailure(failure);
+
+    // then
+    assertTrue(nonRetryable);
+  }
+
+
+  /**
+   * A busy resource can be retried.
+   */
+  @Test
+  public void testResourceBusyRetried() {
+    // given
+    SQLException failure = new SQLException("ORA-00054: resource busy", "61000", 54);
+
+    // when
+    boolean nonRetryable = new OracleDialect("testschema").isNonRetryableIndexBuildFailure(failure);
+
+    // then
+    assertFalse(nonRetryable);
+  }
+
+
+  /**
+   * A name already used by an object means the name is taken.
+   */
+  @Test
+  public void testNameUsedIsAlreadyExists() {
+    // given
+    SQLException failure = new SQLException("ORA-00955: name is already used by an existing object", "42000", 955);
+
+    // when
+    boolean alreadyExists = new OracleDialect("testschema").isIndexAlreadyExistsFailure(failure);
+
+    // then
+    assertTrue(alreadyExists);
+  }
+
+
+  /**
+   * Duplicate keys are not a name already in use.
+   */
+  @Test
+  public void testDuplicateKeysIsNotAlreadyExists() {
+    // given
+    SQLException failure = new SQLException("ORA-01452: cannot CREATE UNIQUE INDEX; duplicate keys found", "72000", 1452);
+
+    // when
+    boolean alreadyExists = new OracleDialect("testschema").isIndexAlreadyExistsFailure(failure);
+
+    // then
+    assertFalse(alreadyExists);
   }
 
 

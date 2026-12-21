@@ -789,6 +789,12 @@ public final class SchemaUtils {
     }
 
 
+    /**
+     * @param name the index name.
+     * @param unique whether the index is unique.
+     * @param deferred whether the index may be built after the upgrade.
+     * @param columnNames the indexed columns, in order.
+     */
     private IndexBuilderImpl(String name, boolean unique, boolean deferred, Iterable<String> columnNames) {
       super(name, unique, deferred, ImmutableList.copyOf(columnNames));
     }

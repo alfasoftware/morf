@@ -222,7 +222,7 @@ public class TestDeferredIndexBuilder {
   public void testAlreadyExistsIsBusy() throws SQLException {
     // given
     givenRow(DeferredIndexStatus.PENDING, 0);
-    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty());
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty(), Optional.of(false));
     SQLException failure = new SQLException("already exists", "42P07");
     when(statement.execute("CREATE")).thenThrow(failure);
     when(dialect.isIndexAlreadyExistsFailure(failure)).thenReturn(true);
@@ -234,6 +234,75 @@ public class TestDeferredIndexBuilder {
     assertEquals(DeferredIndexBuildOutcome.BUSY, outcome);
     verify(dao, never()).recordFailure(anyString(), anyString(), any(DeferredIndexStatus.class), anyString());
     verify(statement, never()).execute("DROP");
+  }
+
+
+  /**
+   * A name taken by something other than an index on the table, such as an index on another table, is not another
+   * build: it is a failure, retried until the index is parked, so that it does not report BUSY on every run.
+   */
+  @Test
+  public void testNameTakenElsewhereIsFailure() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty());
+    SQLException failure = new SQLException("relation \"customer_1\" already exists", "42P07");
+    when(statement.execute("CREATE")).thenThrow(failure);
+    when(dialect.isIndexAlreadyExistsFailure(failure)).thenReturn(true);
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.FAILED, outcome);
+    verify(dao).recordFailure("Customer", "Customer_1", DeferredIndexStatus.PENDING, "relation \"customer_1\" already exists");
+    verify(statement, never()).execute("DROP");
+  }
+
+
+  /**
+   * A name taken while the database cannot be read afterwards is still treated as another build, as nothing shows
+   * otherwise.
+   */
+  @Test
+  public void testAlreadyExistsUncheckableIsBusy() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1"))
+      .thenReturn(Optional.empty())
+      .thenThrow(new RuntimeSqlException(new SQLException("connection lost", "08006")));
+    SQLException failure = new SQLException("already exists", "42P07");
+    when(statement.execute("CREATE")).thenThrow(failure);
+    when(dialect.isIndexAlreadyExistsFailure(failure)).thenReturn(true);
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.BUSY, outcome);
+    verify(dao, never()).recordFailure(anyString(), anyString(), any(DeferredIndexStatus.class), anyString());
+  }
+
+
+  /**
+   * A build that reports a failure after the index became valid, for example when a statement after the CREATE fails
+   * or the connection is lost as the build finishes, keeps the index: its row is deleted, as for a successful build.
+   */
+  @Test
+  public void testFailureAfterIndexBuiltKeepsIndex() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty(), Optional.of(true));
+    when(statement.execute("CREATE")).thenThrow(new SQLException("An I/O error occurred while sending to the backend", "08006"));
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.BUILT, outcome);
+    verify(statement, never()).execute("DROP");
+    verify(dao).delete("Customer", "Customer_1");
+    verify(dao, never()).recordFailure(anyString(), anyString(), any(DeferredIndexStatus.class), anyString());
   }
 
 

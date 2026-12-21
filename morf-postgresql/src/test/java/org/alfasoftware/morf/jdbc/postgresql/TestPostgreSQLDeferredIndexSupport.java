@@ -166,6 +166,22 @@ public class TestPostgreSQLDeferredIndexSupport {
 
 
   /**
+   * Only builds in the current database count: object ids are only unique within a database.
+   */
+  @Test
+  public void testIsIndexBuildInProgressInCurrentDatabase() throws SQLException {
+    // given
+    when(resultSet.next()).thenReturn(false);
+
+    // when
+    new PostgreSQLDialect("testschema").isIndexBuildInProgress(connection, "Customer", "Customer_1");
+
+    // then
+    assertThat(preparedSql(), containsString("p.datid = (SELECT oid FROM pg_database WHERE datname = current_database())"));
+  }
+
+
+  /**
    * No build of the index running is reported as such.
    */
   @Test
@@ -198,32 +214,130 @@ public class TestPostgreSQLDeferredIndexSupport {
 
 
   /**
-   * Duplicate keys and a missing column cannot be fixed by retrying; other failures can.
+   * Duplicate keys for a unique index cannot be fixed by retrying.
    */
   @Test
-  public void testNonRetryableFailures() {
+  public void testDuplicateKeysNotRetried() {
     // given
-    PostgreSQLDialect dialect = new PostgreSQLDialect("testschema");
+    SQLException failure = new SQLException("could not create unique index", "23505");
 
-    // when / then
-    assertTrue(dialect.isNonRetryableIndexBuildFailure(new SQLException("could not create unique index", "23505")));
-    assertTrue(dialect.isNonRetryableIndexBuildFailure(new SQLException("column does not exist", "42703")));
-    assertFalse(dialect.isNonRetryableIndexBuildFailure(new SQLException("canceling statement due to lock timeout", "55P03")));
-    assertFalse(dialect.isNonRetryableIndexBuildFailure(new SQLException("no state")));
+    // when
+    boolean nonRetryable = new PostgreSQLDialect("testschema").isNonRetryableIndexBuildFailure(failure);
+
+    // then
+    assertTrue(nonRetryable);
   }
 
 
   /**
-   * An index name already in use means another build got there first.
+   * A missing column cannot be fixed by retrying.
    */
   @Test
-  public void testIndexAlreadyExistsFailure() {
+  public void testMissingColumnNotRetried() {
     // given
-    PostgreSQLDialect dialect = new PostgreSQLDialect("testschema");
+    SQLException failure = new SQLException("column does not exist", "42703");
 
-    // when / then
-    assertTrue(dialect.isIndexAlreadyExistsFailure(new SQLException("relation \"customer_1\" already exists", "42P07")));
-    assertFalse(dialect.isIndexAlreadyExistsFailure(new SQLException("could not create unique index", "23505")));
+    // when
+    boolean nonRetryable = new PostgreSQLDialect("testschema").isNonRetryableIndexBuildFailure(failure);
+
+    // then
+    assertTrue(nonRetryable);
+  }
+
+
+  /**
+   * Building as a user that does not own the table cannot be fixed by retrying.
+   */
+  @Test
+  public void testNotTableOwnerNotRetried() {
+    // given
+    SQLException failure = new SQLException("must be owner of table customer", "42501");
+
+    // when
+    boolean nonRetryable = new PostgreSQLDialect("testschema").isNonRetryableIndexBuildFailure(failure);
+
+    // then
+    assertTrue(nonRetryable);
+  }
+
+
+  /**
+   * A row too large for the index cannot be fixed by retrying.
+   */
+  @Test
+  public void testIndexRowTooLargeNotRetried() {
+    // given
+    SQLException failure = new SQLException("index row size 3000 exceeds btree version 4 maximum 2704", "54000");
+
+    // when
+    boolean nonRetryable = new PostgreSQLDialect("testschema").isNonRetryableIndexBuildFailure(failure);
+
+    // then
+    assertTrue(nonRetryable);
+  }
+
+
+  /**
+   * A lock timeout can be retried.
+   */
+  @Test
+  public void testLockTimeoutRetried() {
+    // given
+    SQLException failure = new SQLException("canceling statement due to lock timeout", "55P03");
+
+    // when
+    boolean nonRetryable = new PostgreSQLDialect("testschema").isNonRetryableIndexBuildFailure(failure);
+
+    // then
+    assertFalse(nonRetryable);
+  }
+
+
+  /**
+   * A failure without an SQL state can be retried.
+   */
+  @Test
+  public void testFailureWithoutStateRetried() {
+    // given
+    SQLException failure = new SQLException("no state");
+
+    // when
+    boolean nonRetryable = new PostgreSQLDialect("testschema").isNonRetryableIndexBuildFailure(failure);
+
+    // then
+    assertFalse(nonRetryable);
+  }
+
+
+  /**
+   * An index name already in use means the name is taken.
+   */
+  @Test
+  public void testNameTakenIsAlreadyExists() {
+    // given
+    SQLException failure = new SQLException("relation \"customer_1\" already exists", "42P07");
+
+    // when
+    boolean alreadyExists = new PostgreSQLDialect("testschema").isIndexAlreadyExistsFailure(failure);
+
+    // then
+    assertTrue(alreadyExists);
+  }
+
+
+  /**
+   * Duplicate keys are not a name already in use.
+   */
+  @Test
+  public void testDuplicateKeysIsNotAlreadyExists() {
+    // given
+    SQLException failure = new SQLException("could not create unique index", "23505");
+
+    // when
+    boolean alreadyExists = new PostgreSQLDialect("testschema").isIndexAlreadyExistsFailure(failure);
+
+    // then
+    assertFalse(alreadyExists);
   }
 
 

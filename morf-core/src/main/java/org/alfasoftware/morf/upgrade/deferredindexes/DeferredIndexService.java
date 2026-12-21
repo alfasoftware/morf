@@ -35,7 +35,7 @@ import org.alfasoftware.morf.upgrade.UpgradeConfigAndContext;
 public interface DeferredIndexService {
 
   /**
-   * @return one task for each index waiting to be built, in registration order. Parked indexes have no task.
+   * @return one task for each index waiting to be built, oldest first. Parked indexes have no task.
    */
   List<DeferredIndexBuildTask> getBuildTasks();
 

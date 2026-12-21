@@ -283,6 +283,65 @@ public class TestDeferredIndexesDAO {
 
 
   /**
+   * A failure recorded by an overlapping run that read the row before it was parked leaves it parked.
+   */
+  @Test
+  public void testRecordFailureLeavesParkedIndexParked() {
+    // given
+    execute(statements.register("Customer", index("Customer_1").columns("surname")));
+    dao.recordFailure("Customer", "Customer_1", DeferredIndexStatus.PARKED, "duplicate keys");
+
+    // when
+    dao.recordFailure("Customer", "Customer_1", DeferredIndexStatus.PENDING, "lock timeout");
+
+    // then
+    DeferredIndex row = dao.find("Customer", "Customer_1").get();
+    assertEquals(DeferredIndexStatus.PARKED, row.getStatus());
+    assertEquals(1, row.getAttempts());
+    assertEquals(Optional.of("duplicate keys"), row.getLastError());
+  }
+
+
+  /**
+   * Outstanding indexes are read oldest first, whatever their ids, which are random outside tests.
+   */
+  @Test
+  public void testFindAllOldestFirst() {
+    // given
+    AtomicLong times = new AtomicLong(NOW);
+    DeferredIndexesStatements descendingIds = new DeferredIndexesStatements(times::incrementAndGet, () -> 100 - ids.incrementAndGet());
+    execute(descendingIds.register("Customer", index("Customer_1").columns("surname")));
+    execute(descendingIds.register("Product", index("Product_1").columns("code")));
+    execute(descendingIds.register("Agreement", index("Agreement_1").columns("reference")));
+
+    // when
+    List<DeferredIndex> all = dao.findAll();
+
+    // then
+    assertEquals(List.of("Customer_1", "Product_1", "Agreement_1"), indexNames(all));
+  }
+
+
+  /**
+   * Indexes waiting to be built are read oldest first, whatever their ids.
+   */
+  @Test
+  public void testFindPendingOldestFirst() {
+    // given
+    AtomicLong times = new AtomicLong(NOW);
+    DeferredIndexesStatements descendingIds = new DeferredIndexesStatements(times::incrementAndGet, () -> 100 - ids.incrementAndGet());
+    execute(descendingIds.register("Customer", index("Customer_1").columns("surname")));
+    execute(descendingIds.register("Product", index("Product_1").columns("code")));
+
+    // when
+    List<DeferredIndex> pending = dao.findPending();
+
+    // then
+    assertEquals(List.of("Customer_1", "Product_1"), indexNames(pending));
+  }
+
+
+  /**
    * An error message is stored as it is, including quotes, line breaks and non-ASCII characters.
    */
   @Test

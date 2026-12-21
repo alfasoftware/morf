@@ -156,15 +156,27 @@ public class TestUpgradeConfigAndContext {
 
 
   /**
-   * The force lists cannot be null.
+   * The force-immediate list cannot be null.
    */
   @Test
-  public void testForceListsRejectNull() {
+  public void testForceImmediateListRejectsNull() {
     // given
     UpgradeConfigAndContext config = new UpgradeConfigAndContext();
 
     // when / then
     assertThrows(NullPointerException.class, () -> config.setForceImmediateIndexes(null));
+  }
+
+
+  /**
+   * The force-deferred list cannot be null.
+   */
+  @Test
+  public void testForceDeferredListRejectsNull() {
+    // given
+    UpgradeConfigAndContext config = new UpgradeConfigAndContext();
+
+    // when / then
     assertThrows(NullPointerException.class, () -> config.setForceDeferredIndexes(null));
   }
 

@@ -40,7 +40,9 @@ import org.apache.commons.logging.LogFactory;
  * deleted; an invalid leftover of an earlier build is dropped and built again, unless another session is building it;
  * an absent index is built. A failed build is recorded, its leftover dropped at once on a connection of its own (a
  * leftover unique index would still reject duplicate rows on PostgreSQL, and the build's connection may be broken), and
- * the index parked when retrying cannot help or the attempts are used up.</p>
+ * the index parked when retrying cannot help or the attempts are used up. A failure reported after the index became
+ * valid keeps the index. A name already taken means another build got there first only if the table has an index of
+ * that name; otherwise it is an ordinary failure.</p>
  *
  * @author Copyright (c) Alfa Financial Software Limited. 2026
  */
@@ -198,18 +200,25 @@ class DeferredIndexBuilder {
 
 
   /**
-   * Handles a failed build: a name already taken means another build got there first; any other failure is recorded,
-   * its leftover dropped, and the index parked if retrying cannot help or the attempts are used up.
+   * Handles a failed build: a name taken by an index on the table means another build got there first; an index that
+   * is valid after all, because the failure came after it was built, is kept; any other failure is recorded, its
+   * leftover dropped, and the index parked if retrying cannot help or the attempts are used up.
    */
   private DeferredIndexBuildOutcome failed(DeferredIndex row, Table table, Index index, SQLException failure) {
     String tableName = row.getTableName();
     String indexName = row.getIndexName();
     if (sqlDialect.isIndexAlreadyExistsFailure(failure)) {
-      log.info("Deferred index [" + tableName + "." + indexName + "] was created by another session meanwhile: " + failure.getMessage());
-      return DeferredIndexBuildOutcome.BUSY;
+      if (existsOnTable(tableName, indexName)) {
+        log.info("Deferred index [" + tableName + "." + indexName + "] was created by another session meanwhile: " + failure.getMessage());
+        return DeferredIndexBuildOutcome.BUSY;
+      }
+    } else if (builtDespiteFailure(tableName, indexName, table, index)) {
+      log.warn("Deferred index [" + tableName + "." + indexName + "] is valid although its build reported a failure; it is no"
+          + " longer outstanding: " + failure.getMessage());
+      dao.delete(tableName, indexName);
+      return DeferredIndexBuildOutcome.BUILT;
     }
 
-    dropLeftover(tableName, indexName, table, index);
     boolean park = sqlDialect.isNonRetryableIndexBuildFailure(failure) || row.getAttempts() + 1 >= maxAttempts;
     DeferredIndexStatus status = park ? DeferredIndexStatus.PARKED : DeferredIndexStatus.PENDING;
     dao.recordFailure(tableName, indexName, status, failure.getMessage());
@@ -220,33 +229,58 @@ class DeferredIndexBuilder {
 
 
   /**
-   * Drops what a failed build left in the database, if anything, on a connection of its own: the build's connection may
-   * be broken. A leftover that a session is still building, such as a session orphaned by a lost connection, is left
-   * alone, as dropping it would wait for that session. Best effort: the next build drops what remains.
+   * Reads, on a connection of its own, whether an index of the name is on the table after the build was told the name
+   * is taken. If the database cannot be read, the index is taken to be there, so that the run reports BUSY as nothing
+   * shows otherwise.
+   *
+   * @return whether the table has an index of the name, valid or not.
    */
-  private void dropLeftover(String tableName, String indexName, Table table, Index index) {
+  private boolean existsOnTable(String tableName, String indexName) {
     try {
-      onConnection(tableName, indexName, connection -> dropLeftover(connection, tableName, indexName, table, index));
+      return onConnection(tableName, indexName, connection -> sqlDialect.isIndexValid(connection, tableName, indexName).isPresent());
     } catch (RuntimeException e) {
-      log.warn("Could not drop what the failed build of deferred index [" + tableName + "." + indexName + "] left behind;"
-          + " the next build drops it: " + e.getMessage());
+      log.warn("Could not read whether deferred index [" + tableName + "." + indexName + "] exists after its name was"
+          + " reported taken: " + e.getMessage());
+      return true;
     }
   }
 
 
   /**
-   * Drops the leftover on the connection, unless there is none or a session is still building it.
+   * Looks at what a failed build left in the database, on a connection of its own: the build's connection may be
+   * broken. A valid index is kept; an invalid leftover is dropped, unless a session is still building it (such as a
+   * session orphaned by a lost connection), as dropping it would wait for that session. Best effort: the next build
+   * drops what remains.
    *
-   * @return whether it was dropped.
+   * @return whether the index is valid after all.
    */
-  private boolean dropLeftover(Connection connection, String tableName, String indexName, Table table, Index index) {
-    if (sqlDialect.isIndexValid(connection, tableName, indexName).isEmpty()
-        || sqlDialect.isIndexBuildInProgress(connection, tableName, indexName).orElse(false)) {
+  private boolean builtDespiteFailure(String tableName, String indexName, Table table, Index index) {
+    try {
+      return onConnection(tableName, indexName, connection -> builtDespiteFailure(connection, tableName, indexName, table, index));
+    } catch (RuntimeException e) {
+      log.warn("Could not drop what the failed build of deferred index [" + tableName + "." + indexName + "] left behind;"
+          + " the next build drops it: " + e.getMessage());
       return false;
+    }
+  }
+
+
+  /**
+   * Keeps a valid index, and drops an invalid leftover on the connection unless a session is still building it.
+   *
+   * @return whether the index is valid.
+   */
+  private boolean builtDespiteFailure(Connection connection, String tableName, String indexName, Table table, Index index) {
+    Optional<Boolean> valid = sqlDialect.isIndexValid(connection, tableName, indexName);
+    if (valid.isEmpty() || sqlDialect.isIndexBuildInProgress(connection, tableName, indexName).orElse(false)) {
+      return false;
+    }
+    if (valid.get()) {
+      return true;
     }
     try {
       execute(connection, sqlDialect.deferredIndexDropStatements(table, index));
-      return true;
+      return false;
     } catch (SQLException e) {
       throw new RuntimeSqlException("Error dropping the leftover of deferred index [" + tableName + "." + indexName + "]", e);
     }

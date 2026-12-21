@@ -84,6 +84,12 @@ class PostgreSQLDialect extends SqlDialect {
   /** SQL state of creating a relation, such as an index, whose name is taken. */
   private static final String DUPLICATE_TABLE = "42P07";
 
+  /** SQL state of a missing privilege, such as building an index on a table the user does not own. */
+  private static final String INSUFFICIENT_PRIVILEGE = "42501";
+
+  /** SQL state of a program limit exceeded, such as an index row too large. */
+  private static final String PROGRAM_LIMIT_EXCEEDED = "54000";
+
   public PostgreSQLDialect(String schemaName) {
    super(schemaName);
   }
@@ -1032,8 +1038,10 @@ class PostgreSQLDialect extends SqlDialect {
 
 
   /**
-   * Reads {@code pg_stat_progress_create_index}, which lists the index builds running in any session. The view exists
-   * from PostgreSQL 12; on earlier versions whether a build is running cannot be told.
+   * Reads {@code pg_stat_progress_create_index}, which lists the index builds running in any session, for the current
+   * database, as object ids are only unique within a database. The view exists from PostgreSQL 12; on earlier versions
+   * whether a build is running cannot be told. It only shows the tables and indexes of builds run by the same user (or
+   * with the {@code pg_read_all_stats} role).
    *
    * @see org.alfasoftware.morf.jdbc.SqlDialect#isIndexBuildInProgress(java.sql.Connection, java.lang.String, java.lang.String)
    */
@@ -1043,7 +1051,8 @@ class PostgreSQLDialect extends SqlDialect {
         + " JOIN pg_class ic ON ic.oid = p.index_relid"
         + " JOIN pg_class tc ON tc.oid = p.relid"
         + " JOIN pg_namespace n ON n.oid = ic.relnamespace"
-        + " WHERE lower(ic.relname) = lower(?) AND lower(tc.relname) = lower(?) AND " + indexSchemaCondition();
+        + " WHERE p.datid = (SELECT oid FROM pg_database WHERE datname = current_database())"
+        + " AND lower(ic.relname) = lower(?) AND lower(tc.relname) = lower(?) AND " + indexSchemaCondition();
     try (PreparedStatement statement = connection.prepareStatement(sql)) {
       setIndexQueryParameters(statement, tableName, indexName);
       try (ResultSet resultSet = statement.executeQuery()) {
@@ -1059,13 +1068,17 @@ class PostgreSQLDialect extends SqlDialect {
 
 
   /**
-   * Duplicate keys for a unique index (23505) and a missing column (42703) cannot be fixed by retrying.
+   * Duplicate keys for a unique index (23505), a missing column (42703), a user that does not own the table (42501) and
+   * an index row too large (54000) cannot be fixed by retrying.
    *
    * @see org.alfasoftware.morf.jdbc.SqlDialect#isNonRetryableIndexBuildFailure(java.sql.SQLException)
    */
   @Override
   public boolean isNonRetryableIndexBuildFailure(SQLException failure) {
-    return UNIQUE_VIOLATION.equals(failure.getSQLState()) || UNDEFINED_COLUMN.equals(failure.getSQLState());
+    return UNIQUE_VIOLATION.equals(failure.getSQLState())
+        || UNDEFINED_COLUMN.equals(failure.getSQLState())
+        || INSUFFICIENT_PRIVILEGE.equals(failure.getSQLState())
+        || PROGRAM_LIMIT_EXCEEDED.equals(failure.getSQLState());
   }
 
 
