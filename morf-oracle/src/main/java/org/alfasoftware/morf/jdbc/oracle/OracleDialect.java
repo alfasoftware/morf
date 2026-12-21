@@ -115,6 +115,12 @@ class OracleDialect extends SqlDialect {
   /** ORA-00955: name is already used by an existing object. */
   private static final int NAME_ALREADY_USED = 955;
 
+  /** Index statuses of a usable index: VALID, or N/A for a partitioned index, whose partitions carry the status. */
+  private static final Set<String> VALID_INDEX_STATUSES = Set.of("VALID", "N/A");
+
+  /** Index status of an online build that has not finished, or was interrupted and is not cleaned up yet. */
+  private static final String INDEX_BUILD_IN_PROGRESS = "INPROGRS";
+
   /**
    * Database platforms may order nulls first or last. This null first.
    */
@@ -987,13 +993,46 @@ class OracleDialect extends SqlDialect {
 
 
   /**
-   * Reads the STATUS of the index, from ALL_INDEXES for the configured schema, otherwise from USER_INDEXES. An index is
-   * usable unless it is UNUSABLE.
+   * Drops the index ONLINE, so that writes to the table go on during the drop.
+   *
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#deferredIndexDropStatements(org.alfasoftware.morf.metadata.Table, org.alfasoftware.morf.metadata.Index)
+   */
+  @Override
+  public Collection<String> deferredIndexDropStatements(Table table, Index index) {
+    return ImmutableList.of(Iterables.getOnlyElement(indexDropStatements(table, index)) + " ONLINE");
+  }
+
+
+  /**
+   * An index is valid when its STATUS is VALID, or N/A for a partitioned index, whose partitions carry the status. An
+   * online build that has not finished, or was interrupted and is not cleaned up yet, shows as INPROGRS and is not valid.
    *
    * @see org.alfasoftware.morf.jdbc.SqlDialect#isIndexValid(java.sql.Connection, java.lang.String, java.lang.String)
    */
   @Override
   public Optional<Boolean> isIndexValid(Connection connection, String tableName, String indexName) {
+    return indexStatus(connection, tableName, indexName).map(status -> VALID_INDEX_STATUSES.contains(status));
+  }
+
+
+  /**
+   * An index whose STATUS is INPROGRS is being built online by another session, or its interrupted build is not cleaned
+   * up yet; either way it must be left alone until Oracle has finished with it.
+   *
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#isIndexBuildInProgress(java.sql.Connection, java.lang.String, java.lang.String)
+   */
+  @Override
+  public Optional<Boolean> isIndexBuildInProgress(Connection connection, String tableName, String indexName) {
+    return Optional.of(indexStatus(connection, tableName, indexName).map(INDEX_BUILD_IN_PROGRESS::equals).orElse(false));
+  }
+
+
+  /**
+   * Reads the STATUS of the index, from ALL_INDEXES for the configured schema, otherwise from USER_INDEXES.
+   *
+   * @return the status, or empty if the table has no index of that name.
+   */
+  private Optional<String> indexStatus(Connection connection, String tableName, String indexName) {
     boolean inSchema = StringUtils.isNotBlank(getSchemaName());
     String sql = inSchema
         ? "SELECT STATUS FROM ALL_INDEXES WHERE OWNER = ? AND TABLE_NAME = ? AND INDEX_NAME = ?"
@@ -1006,10 +1045,10 @@ class OracleDialect extends SqlDialect {
       statement.setString(parameter++, tableName.toUpperCase());
       statement.setString(parameter, indexName.toUpperCase());
       try (ResultSet resultSet = statement.executeQuery()) {
-        return resultSet.next() ? Optional.of(!"UNUSABLE".equals(resultSet.getString(1))) : Optional.empty();
+        return resultSet.next() ? Optional.of(resultSet.getString(1)) : Optional.empty();
       }
     } catch (SQLException e) {
-      throw new RuntimeSqlException("Error reading whether index [" + indexName + "] on table [" + tableName + "] is valid", e);
+      throw new RuntimeSqlException("Error reading the status of index [" + indexName + "] on table [" + tableName + "]", e);
     }
   }
 

@@ -71,7 +71,24 @@
  *   <li>Run the build tasks of a schema on one node at a time. Morf has no threads, schedulers or cluster locks; an
  *   accidental overlap is harmless (the second build reports
  *   {@link org.alfasoftware.morf.upgrade.deferredindexes.DeferredIndexBuildOutcome#BUSY}), but wastes work.</li>
- *   <li>Run them again after a restart while {@code getBuildTasks()} returns anything.</li>
+ *   <li>Run them again, after a restart or periodically, while {@code getBuildTasks()} returns anything: a build that
+ *   failed, or found another session building the index, leaves it pending.</li>
+ *   <li>Never run build tasks while an upgrade of the same schema can run. An upgrade reads the table once, at its
+ *   start: an index built while it runs is still taken to be absent, so a later step that removes the index emits no
+ *   DROP and leaves an index the schema does not have. On PostgreSQL the upgrade's DDL on the table also waits for the
+ *   running build.</li>
+ *   <li>Run the tasks outside any transaction, and do not hold a lock through a long REPEATABLE READ or SERIALIZABLE
+ *   transaction while they run: on PostgreSQL a concurrent build waits for every transaction with an older snapshot,
+ *   including the caller's. A statement timeout set for the database user makes large builds fail.</li>
+ *   <li>Use the same database user for every run: on PostgreSQL the progress of another user's index build is hidden, so
+ *   a run under a different user cannot tell that the index is being built.</li>
+ *   <li>Allow two connections per running task: the build's own, and one for the registry writes and for dropping the
+ *   leftover of a failed build.</li>
+ *   <li>A node that stops during a build can leave its database session building on PostgreSQL until the database
+ *   notices the lost client; meanwhile the task for that index reports BUSY, and an upgrade's DDL on the table waits
+ *   for the session.</li>
+ *   <li>On Oracle, online builds need Enterprise Edition. If the connection is lost after the database finished a build,
+ *   the index keeps the PARALLEL and NOLOGGING attributes it was built with.</li>
  *   <li>Schema change adaptors that rebuild an index must keep its deferred flag; otherwise the index is built during
  *   the upgrade.</li>
  * </ul>

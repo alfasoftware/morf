@@ -17,13 +17,19 @@ package org.alfasoftware.morf.upgrade.deferredindexes;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
 
 import org.junit.Test;
 
 import com.google.common.base.Strings;
 
 /**
- * Tests the error message handling of {@link DeferredIndexesStatements}; the statements themselves
+ * Tests the error message handling and row mapping of {@link DeferredIndexesStatements}; the statements themselves
  * are run against a database in the integration tests.
  *
  * @author Copyright (c) Alfa Financial Software Limited. 2026
@@ -94,5 +100,27 @@ public class TestDeferredIndexesStatements {
 
     // then
     assertNull(stored);
+  }
+
+
+  /**
+   * A row with a status this version does not know, for example from a hand edit, fails with a message naming the
+   * index, the value and the values allowed, so that whoever sees the failed upgrade can fix the row.
+   */
+  @Test
+  public void testUnknownStatusNamed() throws SQLException {
+    // given
+    ResultSet resultSet = mock(ResultSet.class);
+    when(resultSet.getString("tableName")).thenReturn("Customer");
+    when(resultSet.getString("indexName")).thenReturn("Customer_1");
+    when(resultSet.getString("indexColumns")).thenReturn("surname");
+    when(resultSet.getString("status")).thenReturn("pending");
+
+    // when
+    IllegalStateException failure = assertThrows(IllegalStateException.class, () -> statements.map(resultSet));
+
+    // then
+    assertEquals("Deferred index [Customer.Customer_1] has an unknown status [pending] in the DeferredIndexes table;"
+        + " the status must be one of [PENDING, PARKED]", failure.getMessage());
   }
 }

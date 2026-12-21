@@ -10,7 +10,6 @@ import org.alfasoftware.morf.sql.TruncateStatement;
 import org.alfasoftware.morf.sql.UpdateStatement;
 import org.alfasoftware.morf.sql.element.FieldReference;
 import org.alfasoftware.morf.sql.element.Join;
-import org.alfasoftware.morf.upgrade.db.DatabaseUpgradeTableContribution;
 
 /**
  * Implementation of {@link SchemaAndDataChangeVisitor} which gathers
@@ -49,16 +48,9 @@ public class UpgradeTableResolutionVisitor implements SchemaAndDataChangeVisitor
   }
 
 
-  /**
-   * The table is modified; a deferred index also modifies the DeferredIndexes table, where it is recorded, which orders
-   * the step after the one that creates that table.
-   */
   @Override
   public void visit(AddIndex addIndex) {
     resolvedTables.addModifiedTable(addIndex.getTableName());
-    if (addIndex.getNewIndex().isDeferred()) {
-      resolvedTables.addModifiedTable(DatabaseUpgradeTableContribution.DEFERRED_INDEXES_NAME);
-    }
   }
 
 
@@ -80,15 +72,9 @@ public class UpgradeTableResolutionVisitor implements SchemaAndDataChangeVisitor
   }
 
 
-  /**
-   * The table is modified; a deferred to-index also modifies the DeferredIndexes table, as for {@link #visit(AddIndex)}.
-   */
   @Override
   public void visit(ChangeIndex changeIndex) {
     resolvedTables.addModifiedTable(changeIndex.getTableName());
-    if (changeIndex.getToIndex().isDeferred()) {
-      resolvedTables.addModifiedTable(DatabaseUpgradeTableContribution.DEFERRED_INDEXES_NAME);
-    }
   }
 
 

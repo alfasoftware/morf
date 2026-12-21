@@ -1064,6 +1064,15 @@ public class TestOracleDialect extends AbstractSqlDialectTest {
 
 
   /**
+   * @see org.alfasoftware.morf.jdbc.AbstractSqlDialectTest#expectedDeferredIndexDropStatements()
+   */
+  @Override
+  protected List<String> expectedDeferredIndexDropStatements() {
+    return Arrays.asList("DROP INDEX TESTSCHEMA.indexName ONLINE");
+  }
+
+
+  /**
    * @see org.alfasoftware.morf.jdbc.AbstractSqlDialectTest#expectedDeferredIndexDeploymentStatementsUnique()
    */
   @Override

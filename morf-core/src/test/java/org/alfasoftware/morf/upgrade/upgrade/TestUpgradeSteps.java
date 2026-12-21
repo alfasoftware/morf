@@ -12,6 +12,7 @@ import org.alfasoftware.morf.metadata.SchemaHomology;
 import org.alfasoftware.morf.metadata.SchemaHomology.ThrowingDifferenceWriter;
 import org.alfasoftware.morf.metadata.Table;
 import org.alfasoftware.morf.upgrade.DataEditor;
+import org.alfasoftware.morf.upgrade.ExclusiveExecution;
 import org.alfasoftware.morf.upgrade.SchemaEditor;
 import org.alfasoftware.morf.upgrade.UpgradeGraph;
 import org.alfasoftware.morf.upgrade.UpgradeStep;
@@ -53,6 +54,20 @@ public class TestUpgradeSteps {
         upgradeStep.execute(schema, dataEditor);
         verifyNoInteractions(schema);
     }
+
+    /**
+     * The step runs on its own in a graph-based upgrade, so that every step after it, including steps whose dependencies
+     * come from annotations or changes made by an adaptor, can record deferred indexes in the table it creates.
+     */
+    @Test
+    public void testCreateDeferredIndexesRunsAlone() {
+        // when
+        boolean exclusive = CreateDeferredIndexes.class.isAnnotationPresent(ExclusiveExecution.class);
+
+        // then
+        assertTrue(exclusive);
+    }
+
 
     /**
      * The step creates the DeferredIndexes table as Morf defines it, is listed, and touches no data.

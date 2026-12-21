@@ -82,12 +82,15 @@ public class DatabaseUpgradeTableContribution implements TableContribution {
           column("tableName", DataType.STRING, 60),
           column("indexName", DataType.STRING, 60),
           column("indexUnique", DataType.BOOLEAN),
-          column("indexColumns", DataType.STRING, 4000),
+          // 1300 is the widest STRING that works on Oracle under any national character set: NVARCHAR2 holds at most
+          // 4000 bytes, which is 1333 characters with UTF8. It fits 32 index columns (the most Oracle and PostgreSQL allow)
+          // with names of up to 39 characters.
+          column("indexColumns", DataType.STRING, 1300),
           column("status", DataType.STRING, 10),
           column("attempts", DataType.INTEGER),
           column("createdTime", DataType.DECIMAL, 14),
           column("lastAttemptTime", DataType.DECIMAL, 14).nullable(),
-          column("lastError", DataType.STRING, 2000).nullable()
+          column("lastError", DataType.STRING, 1300).nullable() // as wide as indexColumns, for the same reason
         )
         .indexes(
           index("DeferredIdx_1").unique().columns("tableName", "indexName")

@@ -116,6 +116,94 @@ public class TestOracleDeferredIndexSupport {
 
 
   /**
+   * An index whose online build has not finished, or was interrupted and not cleaned up yet, is not valid.
+   */
+  @Test
+  public void testIsIndexValidBuildInProgress() throws SQLException {
+    // given
+    when(resultSet.next()).thenReturn(true);
+    when(resultSet.getString(1)).thenReturn("INPROGRS");
+
+    // when
+    Optional<Boolean> valid = new OracleDialect("testschema").isIndexValid(connection, "Customer", "Customer_1");
+
+    // then
+    assertEquals(Optional.of(false), valid);
+  }
+
+
+  /**
+   * A partitioned index reports N/A, as its partitions carry the status; it is taken as valid.
+   */
+  @Test
+  public void testIsIndexValidPartitioned() throws SQLException {
+    // given
+    when(resultSet.next()).thenReturn(true);
+    when(resultSet.getString(1)).thenReturn("N/A");
+
+    // when
+    Optional<Boolean> valid = new OracleDialect("testschema").isIndexValid(connection, "Customer", "Customer_1");
+
+    // then
+    assertEquals(Optional.of(true), valid);
+  }
+
+
+  /**
+   * An online build that has not finished shows as INPROGRS: another session is building the index.
+   */
+  @Test
+  public void testIsIndexBuildInProgress() throws SQLException {
+    // given
+    when(resultSet.next()).thenReturn(true);
+    when(resultSet.getString(1)).thenReturn("INPROGRS");
+
+    // when
+    Optional<Boolean> inProgress = new OracleDialect("testschema").isIndexBuildInProgress(connection, "Customer", "Customer_1");
+
+    // then
+    assertEquals(Optional.of(true), inProgress);
+    assertThat(preparedSql(), containsString("ALL_INDEXES"));
+    verify(statement).setString(1, "TESTSCHEMA");
+    verify(statement).setString(2, "CUSTOMER");
+    verify(statement).setString(3, "CUSTOMER_1");
+  }
+
+
+  /**
+   * An unusable index is not being built.
+   */
+  @Test
+  public void testIsIndexBuildInProgressUnusable() throws SQLException {
+    // given
+    when(resultSet.next()).thenReturn(true);
+    when(resultSet.getString(1)).thenReturn("UNUSABLE");
+
+    // when
+    Optional<Boolean> inProgress = new OracleDialect("testschema").isIndexBuildInProgress(connection, "Customer", "Customer_1");
+
+    // then
+    assertEquals(Optional.of(false), inProgress);
+  }
+
+
+  /**
+   * A missing index is not being built.
+   */
+  @Test
+  public void testIsIndexBuildInProgressAbsent() throws SQLException {
+    // given
+    when(resultSet.next()).thenReturn(false);
+
+    // when
+    Optional<Boolean> inProgress = new OracleDialect("testschema").isIndexBuildInProgress(connection, "Customer", "Customer_1");
+
+    // then
+    assertEquals(Optional.of(false), inProgress);
+  }
+
+
+  /**
    * A missing index is reported absent.
    */
   @Test

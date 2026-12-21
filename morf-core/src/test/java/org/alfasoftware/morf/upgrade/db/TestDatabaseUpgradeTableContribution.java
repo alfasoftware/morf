@@ -65,12 +65,12 @@ public class TestDatabaseUpgradeTableContribution {
         column("tableName", DataType.STRING, 60),
         column("indexName", DataType.STRING, 60),
         column("indexUnique", DataType.BOOLEAN),
-        column("indexColumns", DataType.STRING, 4000),
+        column("indexColumns", DataType.STRING, 1300),
         column("status", DataType.STRING, 10),
         column("attempts", DataType.INTEGER),
         column("createdTime", DataType.DECIMAL, 14),
         column("lastAttemptTime", DataType.DECIMAL, 14).nullable(),
-        column("lastError", DataType.STRING, 2000).nullable()
+        column("lastError", DataType.STRING, 1300).nullable()
       )
       .indexes(
         index("DeferredIdx_1").unique().columns("tableName", "indexName")

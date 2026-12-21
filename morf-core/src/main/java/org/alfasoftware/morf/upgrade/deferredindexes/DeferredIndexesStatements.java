@@ -52,8 +52,8 @@ import org.alfasoftware.morf.upgrade.db.DatabaseUpgradeTableContribution;
  */
 final class DeferredIndexesStatements {
 
-  /** Width of the lastError column. */
-  static final int LAST_ERROR_WIDTH = 2000;
+  /** Width of the lastError column: the widest STRING that works on Oracle (see the DeferredIndexes table definition). */
+  static final int LAST_ERROR_WIDTH = 1300;
 
   private static final String ID = "id";
   private static final String TABLE_NAME = "tableName";
@@ -224,19 +224,39 @@ final class DeferredIndexesStatements {
    * @throws SQLException if the row cannot be read.
    */
   DeferredIndex map(ResultSet resultSet) throws SQLException {
+    String tableName = resultSet.getString(TABLE_NAME);
+    String indexName = resultSet.getString(INDEX_NAME);
+    DeferredIndexStatus status = status(tableName, indexName, resultSet.getString(STATUS));
     long lastAttemptTime = resultSet.getLong(LAST_ATTEMPT_TIME);
     Long lastAttempt = resultSet.wasNull() ? null : lastAttemptTime;
     return new DeferredIndex(
       resultSet.getLong(ID),
-      resultSet.getString(TABLE_NAME),
-      resultSet.getString(INDEX_NAME),
+      tableName,
+      indexName,
       resultSet.getBoolean(INDEX_UNIQUE),
       Arrays.asList(resultSet.getString(INDEX_COLUMNS).split(",")),
-      DeferredIndexStatus.valueOf(resultSet.getString(STATUS)),
+      status,
       resultSet.getInt(ATTEMPTS),
       resultSet.getLong(CREATED_TIME),
       lastAttempt,
       resultSet.getString(LAST_ERROR));
+  }
+
+
+  /**
+   * Reads a status. A value this version does not know (a hand edit, or a status of a later version) is corrupt data:
+   * the upgrade stops with a message saying which row to fix, rather than guessing what the row means.
+   *
+   * @return the status.
+   * @throws IllegalStateException if the value is not a status.
+   */
+  private DeferredIndexStatus status(String tableName, String indexName, String value) {
+    return Arrays.stream(DeferredIndexStatus.values())
+        .filter(status -> status.name().equals(value))
+        .findFirst()
+        .orElseThrow(() -> new IllegalStateException("Deferred index [" + tableName + "." + indexName + "] has an unknown status ["
+            + value + "] in the " + DatabaseUpgradeTableContribution.DEFERRED_INDEXES_NAME + " table; the status must be one of "
+            + Arrays.toString(DeferredIndexStatus.values())));
   }
 
 

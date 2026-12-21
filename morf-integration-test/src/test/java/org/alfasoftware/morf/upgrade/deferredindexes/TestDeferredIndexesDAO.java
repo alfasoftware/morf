@@ -371,7 +371,7 @@ public class TestDeferredIndexesDAO {
     dao.recordFailure("Customer", "Customer_1", DeferredIndexStatus.PENDING, message);
 
     // then
-    assertEquals(Optional.of(message.substring(0, 2000)), dao.find("Customer", "Customer_1").get().getLastError());
+    assertEquals(Optional.of(message.substring(0, 1300)), dao.find("Customer", "Customer_1").get().getLastError());
   }
 
 

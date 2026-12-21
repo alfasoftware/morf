@@ -32,6 +32,7 @@ import org.alfasoftware.morf.upgrade.DataEditor;
 import org.alfasoftware.morf.upgrade.SchemaEditor;
 import org.alfasoftware.morf.upgrade.Sequence;
 import org.alfasoftware.morf.upgrade.UUID;
+import org.alfasoftware.morf.upgrade.UpgradeModifies;
 import org.alfasoftware.morf.upgrade.UpgradeStep;
 
 /**
@@ -359,6 +360,25 @@ public final class DeferredIndexSteps {
   @Sequence(1800000001)
   @UUID("433b66ab-f438-4496-82c0-96c74339ceb8")
   public static class AddDeferredIndexAfterRegistry extends Step {
+
+    /**
+     * @see org.alfasoftware.morf.upgrade.UpgradeStep#execute(SchemaEditor, DataEditor)
+     */
+    @Override
+    public void execute(SchemaEditor schema, DataEditor data) {
+      schema.addIndex("Product", NAME_INDEX);
+    }
+  }
+
+
+  /**
+   * Adds the deferred index Product_Name_1 after the step that creates the registry table, with its dependencies
+   * declared by annotation, which the graph-based upgrade then takes instead of the tables the step touches.
+   */
+  @Sequence(1800000002)
+  @UUID("0b7f6f39-5d0e-4a8f-9f43-2c1a8a6e4d17")
+  @UpgradeModifies("Product")
+  public static class AddDeferredIndexAfterRegistryAnnotated extends Step {
 
     /**
      * @see org.alfasoftware.morf.upgrade.UpgradeStep#execute(SchemaEditor, DataEditor)

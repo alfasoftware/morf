@@ -85,7 +85,7 @@ public class TestSchemaChangeSequence {
 
 
   /**
-   * With the feature on, a deferred addIndex stays deferred and the step also depends on the DeferredIndexes table.
+   * With the feature on, a deferred addIndex stays deferred, and the step only depends on its table.
    */
   @Test
   public void testDeferredAddIndex() {
@@ -100,7 +100,7 @@ public class TestSchemaChangeSequence {
     // then
     assertTrue(addedIndex(sequence).isDeferred());
     assertThat(sequence.getUpgradeTableResolution().getModifiedTables(EditingStep.class.getName()),
-      Matchers.containsInAnyOrder("CUSTOMER", "DEFERREDINDEXES"));
+      Matchers.containsInAnyOrder("CUSTOMER"));
   }
 
 
@@ -142,7 +142,7 @@ public class TestSchemaChangeSequence {
 
 
   /**
-   * With the feature on, a changeIndex to a deferred index keeps the to-index deferred and also depends on the DeferredIndexes table.
+   * With the feature on, a changeIndex to a deferred index keeps the to-index deferred, and the step only depends on its table.
    */
   @Test
   public void testDeferredChangeIndex() {
@@ -157,7 +157,7 @@ public class TestSchemaChangeSequence {
     // then
     assertTrue(changedIndex(sequence).getToIndex().isDeferred());
     assertThat(sequence.getUpgradeTableResolution().getModifiedTables(EditingStep.class.getName()),
-      Matchers.containsInAnyOrder("CUSTOMER", "DEFERREDINDEXES"));
+      Matchers.containsInAnyOrder("CUSTOMER"));
   }
 
 

@@ -78,6 +78,7 @@ import org.alfasoftware.morf.upgrade.UpgradeStep;
 import org.alfasoftware.morf.upgrade.ViewDeploymentValidator;
 import org.alfasoftware.morf.upgrade.deferredindexes.upgrade.v1_0_0.DeferredIndexSteps.AddDeferredIndex;
 import org.alfasoftware.morf.upgrade.deferredindexes.upgrade.v1_0_0.DeferredIndexSteps.AddDeferredIndexAfterRegistry;
+import org.alfasoftware.morf.upgrade.deferredindexes.upgrade.v1_0_0.DeferredIndexSteps.AddDeferredIndexAfterRegistryAnnotated;
 import org.alfasoftware.morf.upgrade.deferredindexes.upgrade.v1_0_0.DeferredIndexSteps.AddDeferredUniqueIndex;
 import org.alfasoftware.morf.upgrade.deferredindexes.upgrade.v1_0_0.DeferredIndexSteps.AddImmediateIndex;
 import org.alfasoftware.morf.upgrade.deferredindexes.upgrade.v1_0_0.DeferredIndexSteps.AddTableWithDeferredIndex;
@@ -827,6 +828,26 @@ public class TestDeferredIndexesIntegration {
     // then
     assertEquals(Set.of(createDeferredIndexesStep().getName()),
       node(graph, AddDeferredIndexAfterRegistry.class).getParents().stream().map(GraphBasedUpgradeNode::getName).collect(toSet()));
+  }
+
+
+  /**
+   * Decision 2, with the dependencies of the deferring step declared by annotation: the graph-based upgrade takes the
+   * annotation instead of the tables the step touches, and the registry step still runs first because it runs alone.
+   */
+  @Test
+  public void testFirstUpgradeGraphOrdersAnnotatedDeferralAfterRegistryStep() {
+    // given
+    assumeTrue(walk == Walk.GRAPH);
+    deploy(schema(deployedViewsTable(), upgradeAuditTable(), product()));
+
+    // when
+    GraphBasedUpgrade graph = findPath(schemaWith(product(NAME_INDEX)), createDeferredIndexesStep(), AddDeferredIndexAfterRegistryAnnotated.class)
+        .getGraphBasedUpgradeUpgrade();
+
+    // then
+    assertEquals(Set.of(createDeferredIndexesStep().getName()),
+      node(graph, AddDeferredIndexAfterRegistryAnnotated.class).getParents().stream().map(GraphBasedUpgradeNode::getName).collect(toSet()));
   }
 
 

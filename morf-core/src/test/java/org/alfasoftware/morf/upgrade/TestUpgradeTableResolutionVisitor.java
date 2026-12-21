@@ -356,8 +356,8 @@ public class TestUpgradeTableResolutionVisitor {
 
 
   /**
-   * A deferred index is recorded in the DeferredIndexes table, so the step also depends on that table:
-   * this orders it after the step that creates the table.
+   * A deferred index only depends on its table: the DeferredIndexes rows of different steps never conflict, and the
+   * step that creates that table runs on its own in a graph-based upgrade.
    */
   @Test
   public void testDeferredAddIndexHandling() {
@@ -368,13 +368,12 @@ public class TestUpgradeTableResolutionVisitor {
     visitor.visit(add);
 
     // then
-    assertThat(visitor.getResolvedTables().getModifiedTables(),
-      Matchers.containsInAnyOrder("T3", "DEFERREDINDEXES"));
+    assertThat(visitor.getResolvedTables().getModifiedTables(), Matchers.containsInAnyOrder("T3"));
   }
 
 
   /**
-   * Changing an index to a deferred one also depends on the DeferredIndexes table.
+   * Changing an index to a deferred one only depends on its table, as for adding one.
    */
   @Test
   public void testDeferredChangeIndexHandling() {
@@ -385,8 +384,7 @@ public class TestUpgradeTableResolutionVisitor {
     visitor.visit(change);
 
     // then
-    assertThat(visitor.getResolvedTables().getModifiedTables(),
-      Matchers.containsInAnyOrder("T3", "DEFERREDINDEXES"));
+    assertThat(visitor.getResolvedTables().getModifiedTables(), Matchers.containsInAnyOrder("T3"));
   }
 
 
