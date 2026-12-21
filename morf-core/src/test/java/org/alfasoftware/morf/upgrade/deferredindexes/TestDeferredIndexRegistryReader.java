@@ -18,7 +18,12 @@ package org.alfasoftware.morf.upgrade.deferredindexes;
 import static org.alfasoftware.morf.metadata.SchemaUtils.column;
 import static org.alfasoftware.morf.metadata.SchemaUtils.index;
 import static org.alfasoftware.morf.metadata.SchemaUtils.schema;
+import static org.alfasoftware.morf.metadata.SchemaUtils.sequence;
 import static org.alfasoftware.morf.metadata.SchemaUtils.table;
+import static org.alfasoftware.morf.metadata.SchemaUtils.view;
+import static org.alfasoftware.morf.sql.SqlUtils.field;
+import static org.alfasoftware.morf.sql.SqlUtils.select;
+import static org.alfasoftware.morf.sql.SqlUtils.tableRef;
 import static org.alfasoftware.morf.upgrade.db.DatabaseUpgradeTableContribution.deferredIndexesTable;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -38,6 +43,7 @@ import javax.sql.DataSource;
 import org.alfasoftware.morf.metadata.DataType;
 import org.alfasoftware.morf.metadata.Index;
 import org.alfasoftware.morf.metadata.Schema;
+import org.alfasoftware.morf.metadata.Sequence;
 import org.alfasoftware.morf.metadata.Table;
 import org.junit.Before;
 import org.junit.Test;
@@ -102,6 +108,29 @@ public class TestDeferredIndexRegistryReader {
     assertTrue(added.isDeferred());
     assertEquals(List.of("postcode"), added.columnNames());
     assertTrue(outstanding.newSession().isOutstandingAndAbsent("Customer", "Customer_2"));
+  }
+
+
+  /**
+   * Adding outstanding indexes keeps the views and sequences of the source schema, which the upgrade compares with the
+   * target to decide which views to drop and deploy.
+   */
+  @Test
+  public void testViewsAndSequencesKept() {
+    // given
+    when(dao.findAll()).thenReturn(List.of(row("Customer", "Customer_2", false, "postcode")));
+    Schema physicalSchema = schema(
+      schema(deferredIndexesTable(), customer()),
+      schema(view("CustomerView", select(field("id")).from(tableRef("Customer")))),
+      schema(List.<Sequence>of(sequence("CustomerSequence"))));
+
+    // when
+    Schema sourceSchema = reader.read(physicalSchema, dataSource).getSourceSchema();
+
+    // then
+    assertEquals(List.of("Customer_1", "Customer_2"), indexNames(sourceSchema.getTable("Customer")));
+    assertTrue(sourceSchema.viewExists("CustomerView"));
+    assertTrue(sourceSchema.sequenceExists("CustomerSequence"));
   }
 
 

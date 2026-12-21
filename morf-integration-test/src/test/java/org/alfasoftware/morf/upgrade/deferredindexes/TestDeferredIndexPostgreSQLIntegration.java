@@ -210,6 +210,43 @@ public class TestDeferredIndexPostgreSQLIntegration {
 
 
   /**
+   * The build's database session is ended mid-build, as when its connection or node dies: the build still reports
+   * FAILED and counts the attempt, and drops the INVALID leftover on a fresh connection although its own is broken.
+   */
+  @Test(timeout = 120_000)
+  public void testBuildSessionEndedMidBuild() throws Exception {
+    // given
+    register(index("Customer_1").deferred().columns("postcode"));
+    Connection writer = dataSource.getConnection();
+    writer.setAutoCommit(false);
+    try (Statement statement = writer.createStatement()) {
+      statement.executeUpdate(setPostcodeSql(1, "C3"));
+    }
+    Connection buildConnection = dataSource.getConnection();
+    buildConnection.setAutoCommit(false);
+    DataSource lender = mock(DataSource.class);
+    when(lender.getConnection()).thenReturn(buildConnection).thenAnswer(invocation -> dataSource.getConnection());
+    Future<DeferredIndexBuildOutcome> build = executor.submit(() -> new DeferredIndexBuilder(lender, dialect, dao, 3).build("Customer", "Customer_1"));
+    awaitBuildInProgress("Customer_1");
+
+    // when
+    sqlScriptExecutorProvider.get().executeQuery("SELECT pg_terminate_backend(p.pid) FROM pg_stat_progress_create_index p"
+      + " JOIN pg_class ic ON ic.oid = p.index_relid WHERE ic.relname = 'customer_1'", resultSet -> resultSet.next());
+    writer.commit();
+    writer.close();
+    DeferredIndexBuildOutcome outcome = build.get(60, TimeUnit.SECONDS);
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.FAILED, outcome);
+    DeferredIndex row = dao.find("Customer", "Customer_1").orElseThrow();
+    assertEquals(DeferredIndexStatus.PENDING, row.getStatus());
+    assertEquals(1, row.getAttempts());
+    assertTrue(row.getLastError().isPresent());
+    assertEquals(Optional.empty(), indexValidity("Customer_1"));
+  }
+
+
+  /**
    * Runs the deferred build statements of the index outside the build task, expecting them to fail, as a crashed or
    * failed build would, which leaves an invalid index behind.
    */

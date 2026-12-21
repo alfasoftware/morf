@@ -20,6 +20,7 @@ import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -312,6 +313,79 @@ public class TestDeferredIndexBuilder {
     // then
     assertEquals(DeferredIndexBuildOutcome.PARKED, outcome);
     verify(dao).recordFailure("Customer", "Customer_1", DeferredIndexStatus.PARKED, "lock timeout");
+  }
+
+
+  /**
+   * The leftover of a failed build is dropped on a connection of its own: the build's connection may be broken, for
+   * example when its database session was ended.
+   */
+  @Test
+  public void testLeftoverDroppedOnFreshConnection() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    Connection fresh = mock(Connection.class);
+    Statement freshStatement = mock(Statement.class);
+    when(fresh.createStatement()).thenReturn(freshStatement);
+    when(dataSource.getConnection()).thenReturn(connection, fresh);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty());
+    when(dialect.isIndexValid(fresh, "Customer", "Customer_1")).thenReturn(Optional.of(false));
+    when(statement.execute("CREATE")).thenThrow(new SQLException("terminating connection due to administrator command", "57P01"));
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.FAILED, outcome);
+    verify(freshStatement).execute("DROP");
+    verify(statement, never()).execute("DROP");
+    verify(fresh).close();
+  }
+
+
+  /**
+   * A leftover that its own build session is still building (a session orphaned by a lost connection) is not dropped:
+   * the drop would wait for it. The next build finds it busy or failed.
+   */
+  @Test
+  public void testLeftoverStillBuildingNotDropped() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty(), Optional.of(false));
+    when(dialect.isIndexBuildInProgress(connection, "Customer", "Customer_1")).thenReturn(Optional.of(true));
+    when(statement.execute("CREATE")).thenThrow(new SQLException("An I/O error occurred while sending to the backend", "08006"));
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.FAILED, outcome);
+    verify(statement, never()).execute("DROP");
+    verify(dao).recordFailure("Customer", "Customer_1", DeferredIndexStatus.PENDING, "An I/O error occurred while sending to the backend");
+  }
+
+
+  /**
+   * A build connection broken by the failure cannot have its autocommit restored or be closed cleanly; that does not
+   * hide the outcome, so the other indexes of the run are still built.
+   */
+  @Test
+  public void testBrokenConnectionKeepsOutcome() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.deferredIndexBuildRequiresAutoCommit()).thenReturn(true);
+    when(connection.getAutoCommit()).thenReturn(false);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty());
+    when(statement.execute("CREATE")).thenThrow(new SQLException("terminating connection due to administrator command", "57P01"));
+    doThrow(new SQLException("Connection is closed")).when(connection).setAutoCommit(false);
+    doThrow(new SQLException("Connection is closed")).when(connection).close();
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.FAILED, outcome);
+    verify(dao).recordFailure("Customer", "Customer_1", DeferredIndexStatus.PENDING, "terminating connection due to administrator command");
   }
 
 

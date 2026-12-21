@@ -21,6 +21,7 @@ import static org.alfasoftware.morf.metadata.SchemaUtils.column;
 import static org.alfasoftware.morf.metadata.SchemaUtils.index;
 import static org.alfasoftware.morf.metadata.SchemaUtils.schema;
 import static org.alfasoftware.morf.metadata.SchemaUtils.table;
+import static org.alfasoftware.morf.metadata.SchemaUtils.view;
 import static org.alfasoftware.morf.sql.SqlUtils.field;
 import static org.alfasoftware.morf.sql.SqlUtils.insert;
 import static org.alfasoftware.morf.sql.SqlUtils.literal;
@@ -178,10 +179,12 @@ public class TestDeferredIndexesIntegration {
 
 
   /**
-   * Forgets the cached schema, which the tests changed.
+   * Drops the views some tests deploy, which would keep other tests from dropping their tables, and forgets the cached
+   * schema, which the tests changed.
    */
   @After
   public void tearDown() {
+    schemaManager.dropAllViews();
     schemaManager.invalidateCache();
   }
 
@@ -248,6 +251,24 @@ public class TestDeferredIndexesIntegration {
     // then
     assertEquals(List.of(NAME_INDEX_ROW), outstanding());
     assertEquals(Set.of("PRODUCT_CATEGORY_1[CATEGORY]"), physicalIndexes("Product"));
+  }
+
+
+  /**
+   * A later upgrade that starts with an outstanding index leaves the deployed views alone: the source schema still has
+   * its views after the outstanding index is added to it.
+   */
+  @Test
+  public void testLaterUpgradeKeepsViews() {
+    // given
+    upgrade(schemaWithView(product(NAME_INDEX)), AddDeferredIndex.class);
+
+    // when
+    upgrade(schemaWithView(product(NAME_INDEX, CATEGORY_INDEX)), AddDeferredIndex.class, AddImmediateIndex.class);
+
+    // then
+    assertEquals(List.of(NAME_INDEX_ROW), outstanding());
+    assertEquals(3, queryNumber(select(count()).from(tableRef("ProductView"))));
   }
 
 
@@ -910,6 +931,7 @@ public class TestDeferredIndexesIntegration {
    * Replaces every table with the schema and inserts three products.
    */
   private void deploy(Schema schema) {
+    schemaManager.dropAllViews();
     schemaManager.dropAllTables();
     schemaManager.mutateToSupportSchema(schema, TruncationBehavior.ALWAYS);
     insertProduct(1, "Apple", "Fruit");
@@ -934,6 +956,14 @@ public class TestDeferredIndexesIntegration {
     List<Table> all = new ArrayList<>(List.of(deployedViewsTable(), upgradeAuditTable(), deferredIndexesTable()));
     all.addAll(Arrays.asList(tables));
     return schema(all);
+  }
+
+
+  /**
+   * @return the upgrade tables, the registry, the tables given and a view over Product.
+   */
+  private Schema schemaWithView(Table... tables) {
+    return schema(schemaWith(tables), schema(view("ProductView", select(field("id"), field("name")).from(tableRef("Product")))));
   }
 
 

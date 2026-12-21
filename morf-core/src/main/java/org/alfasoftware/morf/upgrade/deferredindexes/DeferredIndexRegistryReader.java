@@ -22,6 +22,7 @@ import javax.sql.DataSource;
 
 import org.alfasoftware.morf.jdbc.ConnectionResources;
 import org.alfasoftware.morf.metadata.Schema;
+import org.alfasoftware.morf.metadata.SchemaUtils;
 import org.alfasoftware.morf.metadata.Table;
 import org.alfasoftware.morf.upgrade.AddIndex;
 import org.alfasoftware.morf.upgrade.db.DatabaseUpgradeTableContribution;
@@ -95,7 +96,18 @@ public class DeferredIndexRegistryReader {
     if (!session.isEmpty()) {
       log.info("Outstanding deferred indexes: " + absent + " not built yet, added to the source schema");
     }
-    return new OutstandingDeferredIndexes(sourceSchema, session);
+    return new OutstandingDeferredIndexes(absent == 0 ? physicalSchema : withViews(sourceSchema, physicalSchema), session);
+  }
+
+
+  /**
+   * Adding an index keeps the tables and sequences of a schema but not its views, which the upgrade needs to decide
+   * which views to drop and deploy.
+   *
+   * @return the tables and sequences of the schema, with the views of the physical schema.
+   */
+  private Schema withViews(Schema schema, Schema physicalSchema) {
+    return SchemaUtils.schema(schema, SchemaUtils.schema(physicalSchema.views()));
   }
 
 
