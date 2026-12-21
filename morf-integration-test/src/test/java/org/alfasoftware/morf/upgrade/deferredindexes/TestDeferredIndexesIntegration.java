@@ -34,6 +34,7 @@ import static org.alfasoftware.morf.upgrade.db.DatabaseUpgradeTableContribution.
 import static org.alfasoftware.morf.upgrade.deferredindexes.upgrade.v1_0_0.DeferredIndexSteps.CATEGORY_INDEX;
 import static org.alfasoftware.morf.upgrade.deferredindexes.upgrade.v1_0_0.DeferredIndexSteps.NAME;
 import static org.alfasoftware.morf.upgrade.deferredindexes.upgrade.v1_0_0.DeferredIndexSteps.NAME_INDEX;
+import static org.alfasoftware.morf.upgrade.deferredindexes.upgrade.v1_0_0.DeferredIndexSteps.VENDOR_NAME_INDEX;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
@@ -79,6 +80,7 @@ import org.alfasoftware.morf.upgrade.ViewDeploymentValidator;
 import org.alfasoftware.morf.upgrade.deferredindexes.upgrade.v1_0_0.DeferredIndexSteps.AddDeferredIndex;
 import org.alfasoftware.morf.upgrade.deferredindexes.upgrade.v1_0_0.DeferredIndexSteps.AddDeferredIndexAfterRegistry;
 import org.alfasoftware.morf.upgrade.deferredindexes.upgrade.v1_0_0.DeferredIndexSteps.AddDeferredIndexAfterRegistryAnnotated;
+import org.alfasoftware.morf.upgrade.deferredindexes.upgrade.v1_0_0.DeferredIndexSteps.AddDeferredVendorIndex;
 import org.alfasoftware.morf.upgrade.deferredindexes.upgrade.v1_0_0.DeferredIndexSteps.AddDeferredUniqueIndex;
 import org.alfasoftware.morf.upgrade.deferredindexes.upgrade.v1_0_0.DeferredIndexSteps.AddImmediateIndex;
 import org.alfasoftware.morf.upgrade.deferredindexes.upgrade.v1_0_0.DeferredIndexSteps.AddTableWithDeferredIndex;
@@ -304,6 +306,66 @@ public class TestDeferredIndexesIntegration {
     // then
     assertEquals(List.of("Product.Product_Name_3[name] PENDING"), outstanding());
     assertEquals(Set.of(), physicalIndexes("Product"));
+  }
+
+
+  /**
+   * Renaming a parked outstanding index in a later upgrade renames its row and keeps it parked; the views over the
+   * table are kept.
+   */
+  @Test
+  public void testRenameParkedIndex() {
+    // given
+    upgrade(schemaWithView(product(NAME_INDEX)), AddDeferredIndex.class);
+    park("Product_Name_1");
+
+    // when
+    upgrade(schemaWithView(product(index("Product_Name_3").columns("name"))), AddDeferredIndex.class, RenameDeferredIndex.class);
+
+    // then
+    assertEquals(List.of("Product.Product_Name_3[name] PARKED"), outstanding());
+    assertEquals(Set.of(), physicalIndexes("Product"));
+    assertEquals(3, queryNumber(select(count()).from(tableRef("ProductView"))));
+  }
+
+
+  /**
+   * Removing a parked outstanding index in a later upgrade deletes its row and drops nothing; the views over the table
+   * are kept.
+   */
+  @Test
+  public void testRemoveParkedIndex() {
+    // given
+    upgrade(schemaWithView(product(NAME_INDEX)), AddDeferredIndex.class);
+    park("Product_Name_1");
+
+    // when
+    upgrade(schemaWithView(product()), AddDeferredIndex.class, RemoveDeferredIndex.class);
+
+    // then
+    assertEquals(List.of(), outstanding());
+    assertEquals(Set.of(), physicalIndexes("Product"));
+    assertEquals(3, queryNumber(select(count()).from(tableRef("ProductView"))));
+  }
+
+
+  /**
+   * Decision 2: steps that defer indexes on different tables do not depend on each other in the graph-based upgrade,
+   * so they can run in parallel.
+   */
+  @Test
+  public void testDeferringStepsOnDifferentTablesAreIndependent() {
+    // given
+    assumeTrue(walk == Walk.GRAPH);
+    deploy(schema(deployedViewsTable(), upgradeAuditTable(), deferredIndexesTable(), product(), vendor()));
+
+    // when
+    GraphBasedUpgrade graph = findPath(schemaWith(product(NAME_INDEX), vendor(VENDOR_NAME_INDEX)), AddDeferredIndex.class, AddDeferredVendorIndex.class)
+        .getGraphBasedUpgradeUpgrade();
+
+    // then
+    assertEquals(Set.of("root"),
+      node(graph, AddDeferredVendorIndex.class).getParents().stream().map(GraphBasedUpgradeNode::getName).collect(toSet()));
   }
 
 
@@ -985,6 +1047,23 @@ public class TestDeferredIndexesIntegration {
    */
   private Schema schemaWithView(Table... tables) {
     return schema(schemaWith(tables), schema(view("ProductView", select(field("id"), field("name")).from(tableRef("Product")))));
+  }
+
+
+  /**
+   * @return the Vendor table with the indexes.
+   */
+  private Table vendor(Index... indexes) {
+    return table("Vendor").columns(ID, NAME).indexes(indexes);
+  }
+
+
+  /**
+   * Parks the outstanding index of Product, as a build that cannot succeed would.
+   */
+  private void park(String indexName) {
+    new DeferredIndexesDAO(connectionResources.getDataSource(), connectionResources.sqlDialect())
+        .recordFailure("Product", indexName, DeferredIndexStatus.PARKED, "duplicate keys");
   }
 
 

@@ -49,6 +49,9 @@ public final class DeferredIndexSteps {
   /** The ordinary index on Product.category. */
   public static final Index CATEGORY_INDEX = index("Product_Category_1").columns("category");
 
+  /** A deferred index on the Vendor table. */
+  public static final Index VENDOR_NAME_INDEX = index("Vendor_Name_1").deferred().columns("name");
+
   /** The name column as created by the tests. */
   public static final Column NAME = column("name", DataType.STRING, 50);
 
@@ -386,6 +389,23 @@ public final class DeferredIndexSteps {
     @Override
     public void execute(SchemaEditor schema, DataEditor data) {
       schema.addIndex("Product", NAME_INDEX);
+    }
+  }
+
+
+  /**
+   * Adds the deferred index Vendor_Name_1 on the Vendor table, which no other step touches.
+   */
+  @Sequence(1004)
+  @UUID("6a1f3e52-8c4d-4b7a-9e21-5d0c7b3f9a84")
+  public static class AddDeferredVendorIndex extends Step {
+
+    /**
+     * @see org.alfasoftware.morf.upgrade.UpgradeStep#execute(SchemaEditor, DataEditor)
+     */
+    @Override
+    public void execute(SchemaEditor schema, DataEditor data) {
+      schema.addIndex("Vendor", VENDOR_NAME_INDEX);
     }
   }
 }

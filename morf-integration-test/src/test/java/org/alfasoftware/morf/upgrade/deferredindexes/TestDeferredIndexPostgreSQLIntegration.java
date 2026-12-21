@@ -26,6 +26,7 @@ import static org.alfasoftware.morf.sql.SqlUtils.tableRef;
 import static org.alfasoftware.morf.sql.SqlUtils.update;
 import static org.alfasoftware.morf.upgrade.db.DatabaseUpgradeTableContribution.deferredIndexesTable;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.junit.Assume.assumeTrue;
@@ -37,17 +38,20 @@ import static org.mockito.Mockito.when;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Collectors;
 
 import javax.sql.DataSource;
 
 import org.alfasoftware.morf.guicesupport.InjectMembersRule;
 import org.alfasoftware.morf.jdbc.ConnectionResources;
+import org.alfasoftware.morf.jdbc.RuntimeSqlException;
 import org.alfasoftware.morf.jdbc.SqlDialect;
 import org.alfasoftware.morf.jdbc.SqlScriptExecutorProvider;
 import org.alfasoftware.morf.metadata.DataType;
@@ -243,6 +247,181 @@ public class TestDeferredIndexPostgreSQLIntegration {
     assertEquals(1, row.getAttempts());
     assertTrue(row.getLastError().isPresent());
     assertEquals(Optional.empty(), indexValidity("Customer_1"));
+  }
+
+
+  /**
+   * Writes go on while a concurrent build runs: rows inserted by other sessions during the build are written at once,
+   * no exclusive lock is taken or queued on the table, and the finished index covers those rows.
+   */
+  @Test(timeout = 120_000)
+  public void testWritesGoOnDuringBuild() throws Exception {
+    // given
+    register(index("Customer_1").unique().deferred().columns("postcode"));
+    DeferredIndexService service = service();
+    Future<DeferredIndexBuildOutcome> build;
+    try (Connection writer = dataSource.getConnection()) {
+      writer.setAutoCommit(false);
+      try (Statement statement = writer.createStatement()) {
+        statement.executeUpdate(setPostcodeSql(1, "C3"));
+      }
+      build = executor.submit(() -> service.getBuildTasks().get(0).run());
+      awaitBuildInProgress("Customer_1");
+
+      // when
+      long slowest = 0;
+      for (long id = 10; id < 30; id++) {
+        long start = System.nanoTime();
+        insertCustomer(id, "Brown", "P" + id);
+        slowest = Math.max(slowest, System.nanoTime() - start);
+      }
+      int exclusiveLocks = accessExclusiveLocksOnCustomer();
+      writer.commit();
+
+      // then
+      assertTrue("Slowest insert during the build took " + TimeUnit.NANOSECONDS.toMillis(slowest) + " ms",
+        slowest < TimeUnit.SECONDS.toNanos(5));
+      assertEquals(0, exclusiveLocks);
+    }
+    assertEquals(DeferredIndexBuildOutcome.BUILT, build.get(60, TimeUnit.SECONDS));
+    assertEquals(Optional.of(true), indexValidity("Customer_1"));
+    assertThrows(RuntimeSqlException.class, () -> insertCustomer(99, "Brown", "P15"));
+  }
+
+
+  /**
+   * After a build whose database session was ended, the next index of the same run is still built.
+   */
+  @Test(timeout = 120_000)
+  public void testNextIndexBuiltAfterSessionEnded() throws Exception {
+    // given
+    register(index("Customer_1").deferred().columns("postcode"));
+    register(index("Customer_3").deferred().columns("surname", "postcode"));
+    Connection writer = dataSource.getConnection();
+    writer.setAutoCommit(false);
+    try (Statement statement = writer.createStatement()) {
+      statement.executeUpdate(setPostcodeSql(1, "C3"));
+    }
+    Connection buildConnection = dataSource.getConnection();
+    DataSource lender = mock(DataSource.class);
+    when(lender.getConnection()).thenReturn(buildConnection).thenAnswer(invocation -> dataSource.getConnection());
+    DeferredIndexBuilder builder = new DeferredIndexBuilder(lender, dialect, dao, 3);
+    Future<DeferredIndexBuildOutcome> first = executor.submit(() -> builder.build("Customer", "Customer_1"));
+    awaitBuildInProgress("Customer_1");
+    endBuildSession("customer_1");
+    writer.commit();
+    writer.close();
+    assertEquals(DeferredIndexBuildOutcome.FAILED, first.get(60, TimeUnit.SECONDS));
+
+    // when
+    DeferredIndexBuildOutcome second = builder.build("Customer", "Customer_3");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.BUILT, second);
+    assertEquals(Optional.of(true), indexValidity("Customer_3"));
+    assertEquals(List.of("Customer_1"), dao.findAll().stream().map(DeferredIndex::getIndexName).collect(Collectors.toList()));
+  }
+
+
+  /**
+   * A build cancelled every time, a failure retrying could fix, is parked once the attempts are used up, and its
+   * leftover is dropped each time.
+   */
+  @Test(timeout = 120_000)
+  public void testRetryableFailureParkedAfterMaxAttempts() throws Exception {
+    // given
+    register(index("Customer_1").deferred().columns("postcode"));
+    DeferredIndexBuilder builder = new DeferredIndexBuilder(dataSource, dialect, dao, 2);
+    assertEquals(DeferredIndexBuildOutcome.FAILED, buildCancelled(builder));
+
+    // when
+    DeferredIndexBuildOutcome outcome = buildCancelled(builder);
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.PARKED, outcome);
+    DeferredIndex row = dao.find("Customer", "Customer_1").orElseThrow();
+    assertEquals(DeferredIndexStatus.PARKED, row.getStatus());
+    assertEquals(2, row.getAttempts());
+    assertEquals(Optional.empty(), indexValidity("Customer_1"));
+  }
+
+
+  /**
+   * A unique index over duplicate rows is parked at once and leaves no invalid index behind, which would still reject
+   * duplicates; once the rows are fixed and the index un-parked, it is built.
+   */
+  @Test
+  public void testUniqueIndexOverDuplicatesParkedThenBuiltAfterFix() {
+    // given
+    register(index("Customer_2").unique().deferred().columns("surname"));
+    DeferredIndexService service = service();
+    assertEquals(DeferredIndexBuildOutcome.PARKED, service.getBuildTasks().get(0).run());
+    assertEquals(Optional.empty(), indexValidity("Customer_2"));
+    sqlScriptExecutorProvider.get().execute(dialect.convertStatementToSQL(
+      update(tableRef("Customer")).set(literal("Jones").as("surname")).where(field("id").eq(2))));
+
+    // when
+    boolean unparked = service.unpark("Customer", "Customer_2");
+    DeferredIndexBuildOutcome outcome = service.getBuildTasks().get(0).run();
+
+    // then
+    assertTrue(unparked);
+    assertEquals(DeferredIndexBuildOutcome.BUILT, outcome);
+    assertEquals(Optional.of(true), indexValidity("Customer_2"));
+    assertTrue(dao.findAll().isEmpty());
+  }
+
+
+  /**
+   * An index name already used by an index on another table is not another build: the build fails, is retried and is
+   * parked once the attempts are used up, rather than reporting BUSY on every run.
+   */
+  @Test
+  public void testNameTakenOnAnotherTableParked() {
+    // given
+    schemaManager.mutateToSupportSchema(schema(deferredIndexesTable(), CUSTOMER,
+      table("Supplier").columns(column("id", DataType.BIG_INTEGER).primaryKey(), column("name", DataType.STRING, 20))
+        .indexes(index("Customer_1").columns("name"))), TruncationBehavior.ONLY_ON_TABLE_CHANGE);
+    register(index("Customer_1").deferred().columns("postcode"));
+    DeferredIndexBuilder builder = new DeferredIndexBuilder(dataSource, dialect, dao, 2);
+    assertEquals(DeferredIndexBuildOutcome.FAILED, builder.build("Customer", "Customer_1"));
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.PARKED, outcome);
+    assertTrue(dao.find("Customer", "Customer_1").orElseThrow().getLastError().orElseThrow().contains("already exists"));
+  }
+
+
+  /**
+   * Builds the index while an open transaction holds the build in its wait, and cancels the build's statement.
+   *
+   * @return the outcome of the build.
+   */
+  private DeferredIndexBuildOutcome buildCancelled(DeferredIndexBuilder builder) throws Exception {
+    try (Connection writer = dataSource.getConnection()) {
+      writer.setAutoCommit(false);
+      try (Statement statement = writer.createStatement()) {
+        statement.executeUpdate(setPostcodeSql(1, "C3"));
+      }
+      Future<DeferredIndexBuildOutcome> build = executor.submit(() -> builder.build("Customer", "Customer_1"));
+      awaitBuildInProgress("Customer_1");
+      sqlScriptExecutorProvider.get().executeQuery("SELECT pg_cancel_backend(p.pid) FROM pg_stat_progress_create_index p"
+        + " JOIN pg_class ic ON ic.oid = p.index_relid WHERE ic.relname = 'customer_1'", resultSet -> resultSet.next());
+      writer.rollback();
+      return build.get(60, TimeUnit.SECONDS);
+    }
+  }
+
+
+  /**
+   * Ends the database session building the index, as when its connection or node dies.
+   */
+  private void endBuildSession(String indexName) {
+    sqlScriptExecutorProvider.get().executeQuery("SELECT pg_terminate_backend(p.pid) FROM pg_stat_progress_create_index p"
+      + " JOIN pg_class ic ON ic.oid = p.index_relid WHERE ic.relname = '" + indexName + "'", resultSet -> resultSet.next());
   }
 
 
