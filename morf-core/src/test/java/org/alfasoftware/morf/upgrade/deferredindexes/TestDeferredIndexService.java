@@ -25,11 +25,13 @@ import static org.mockito.Mockito.when;
 
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 import javax.sql.DataSource;
 
 import org.alfasoftware.morf.jdbc.ConnectionResources;
+import org.alfasoftware.morf.jdbc.IndexBuildProgress;
 import org.alfasoftware.morf.jdbc.SqlDialect;
 import org.alfasoftware.morf.upgrade.UpgradeConfigAndContext;
 import org.junit.Test;
@@ -43,7 +45,8 @@ public class TestDeferredIndexService {
 
   private final DeferredIndexesDAO dao = mock(DeferredIndexesDAO.class);
   private final DeferredIndexBuilder builder = mock(DeferredIndexBuilder.class);
-  private final DeferredIndexService service = new DeferredIndexServiceImpl(dao, builder);
+  private final DeferredIndexProgressReader progressReader = mock(DeferredIndexProgressReader.class);
+  private final DeferredIndexService service = new DeferredIndexServiceImpl(dao, builder, progressReader);
 
 
   /**
@@ -112,6 +115,23 @@ public class TestDeferredIndexService {
 
     // then
     assertTrue(unparked);
+  }
+
+
+  /**
+   * The progress of a build is read from the database, never stored.
+   */
+  @Test
+  public void testBuildProgress() {
+    // given
+    IndexBuildProgress progress = new IndexBuildProgress("building index", "1234", null, 0, 0, List.of(), true);
+    when(progressReader.read("Customer", "Customer_1")).thenReturn(Optional.of(progress));
+
+    // when
+    Optional<IndexBuildProgress> read = service.getBuildProgress("Customer", "Customer_1");
+
+    // then
+    assertEquals(Optional.of(progress), read);
   }
 
 

@@ -12,6 +12,8 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -21,6 +23,8 @@ import java.util.StringJoiner;
 
 import org.alfasoftware.morf.jdbc.DatabaseMetaDataProvider;
 import org.alfasoftware.morf.jdbc.DatabaseType;
+import org.alfasoftware.morf.jdbc.IndexBuildProgress;
+import org.alfasoftware.morf.jdbc.IndexBuildProgress.BlockingSession;
 import org.alfasoftware.morf.jdbc.NamedParameterPreparedStatement;
 import org.alfasoftware.morf.jdbc.RuntimeSqlException;
 import org.alfasoftware.morf.jdbc.SqlDialect;
@@ -89,6 +93,12 @@ class PostgreSQLDialect extends SqlDialect {
 
   /** SQL state of a program limit exceeded, such as an index row too large. */
   private static final String PROGRAM_LIMIT_EXCEEDED = "54000";
+
+  /** SQL state of a statement cancelled, such as by {@code pg_cancel_backend}. */
+  private static final String QUERY_CANCELED = "57014";
+
+  /** SQL state of a transaction chosen as the victim of a deadlock. */
+  private static final String DEADLOCK_DETECTED = "40P01";
 
   public PostgreSQLDialect(String schemaName) {
    super(schemaName);
@@ -1047,11 +1057,7 @@ class PostgreSQLDialect extends SqlDialect {
    */
   @Override
   public Optional<Boolean> isIndexBuildInProgress(Connection connection, String tableName, String indexName) {
-    String sql = "SELECT 1 FROM pg_stat_progress_create_index p"
-        + " JOIN pg_class ic ON ic.oid = p.index_relid"
-        + " JOIN pg_class tc ON tc.oid = p.relid"
-        + " JOIN pg_namespace n ON n.oid = ic.relnamespace"
-        + " WHERE p.datid = (SELECT oid FROM pg_database WHERE datname = current_database())"
+    String sql = "SELECT 1" + fromIndexBuildsInProgress("")
         + " AND lower(ic.relname) = lower(?) AND lower(tc.relname) = lower(?) AND " + indexSchemaCondition();
     try (PreparedStatement statement = connection.prepareStatement(sql)) {
       setIndexQueryParameters(statement, tableName, indexName);
@@ -1063,6 +1069,126 @@ class PostgreSQLDialect extends SqlDialect {
         return Optional.empty();
       }
       throw new RuntimeSqlException("Error reading whether index [" + indexName + "] on table [" + tableName + "] is being built", e);
+    }
+  }
+
+
+  /**
+   * Reads the phase, blocks and session of the build from {@code pg_stat_progress_create_index}, how long it has run
+   * from {@code pg_stat_activity}, and the sessions it waits for from {@code pg_blocking_pids}, such as transactions
+   * that started before a concurrent build. The same visibility as for
+   * {@link #isIndexBuildInProgress(Connection, String, String)} applies. The current user may cancel a build as
+   * {@code pg_cancel_backend} allows: if it has the privileges of the build's role or of {@code pg_signal_backend}, and,
+   * for a build run by a superuser, only if it is a superuser too.
+   *
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#indexBuildProgress(java.sql.Connection, java.lang.String, java.lang.String)
+   */
+  @Override
+  public Optional<IndexBuildProgress> indexBuildProgress(Connection connection, String tableName, String indexName) {
+    String sql = "SELECT p.pid, p.phase, p.blocks_done, p.blocks_total, EXTRACT(EPOCH FROM now() - a.query_start),"
+        + " (pg_has_role(a.usesysid, 'USAGE') OR pg_has_role('pg_signal_backend', 'USAGE'))"
+        + " AND (NOT r.rolsuper OR (SELECT rolsuper FROM pg_roles WHERE rolname = current_user))"
+        + fromIndexBuildsInProgress(" JOIN pg_stat_activity a ON a.pid = p.pid JOIN pg_roles r ON r.oid = a.usesysid")
+        + " AND lower(ic.relname) = lower(?) AND lower(tc.relname) = lower(?) AND " + indexSchemaCondition();
+    try (PreparedStatement statement = connection.prepareStatement(sql)) {
+      setIndexQueryParameters(statement, tableName, indexName);
+      try (ResultSet resultSet = statement.executeQuery()) {
+        if (!resultSet.next()) {
+          return Optional.empty();
+        }
+        int pid = resultSet.getInt(1);
+        String phase = resultSet.getString(2);
+        long blocksDone = resultSet.getLong(3);
+        long blocksTotal = resultSet.getLong(4);
+        Duration elapsed = seconds(resultSet, 5);
+        boolean cancellable = resultSet.getBoolean(6);
+        return Optional.of(new IndexBuildProgress(phase, String.valueOf(pid), elapsed, blocksDone, blocksTotal, blockingSessions(connection, pid), cancellable));
+      }
+    } catch (SQLException e) {
+      if (UNDEFINED_TABLE.equals(e.getSQLState())) {
+        return Optional.empty();
+      }
+      throw new RuntimeSqlException("Error reading the progress of the build of index [" + indexName + "] on table [" + tableName + "]", e);
+    }
+  }
+
+
+  /**
+   * @return the sessions the session of the build waits for, with what they are doing and how long their transactions
+   *     have been open, as far as the current user may see.
+   */
+  private List<BlockingSession> blockingSessions(Connection connection, int pid) throws SQLException {
+    String sql = "SELECT b.pid, b.state, EXTRACT(EPOCH FROM now() - b.xact_start), b.application_name"
+        + " FROM pg_stat_activity b WHERE b.pid = ANY (pg_blocking_pids(?)) ORDER BY b.pid";
+    List<BlockingSession> sessions = new ArrayList<>();
+    try (PreparedStatement statement = connection.prepareStatement(sql)) {
+      statement.setInt(1, pid);
+      try (ResultSet resultSet = statement.executeQuery()) {
+        while (resultSet.next()) {
+          sessions.add(new BlockingSession(String.valueOf(resultSet.getInt(1)), resultSet.getString(2), seconds(resultSet, 3), resultSet.getString(4)));
+        }
+      }
+    }
+    return sessions;
+  }
+
+
+  /**
+   * @return the number of seconds in the column as a duration, or null if the column is null.
+   */
+  private Duration seconds(ResultSet resultSet, int column) throws SQLException {
+    double seconds = resultSet.getDouble(column);
+    return resultSet.wasNull() ? null : Duration.ofSeconds((long) seconds);
+  }
+
+
+  /**
+   * Cancels the session building the index with {@code pg_cancel_backend}, which ends its statement and leaves an
+   * invalid index, dropped by the next build. The upgrade's own statements on the table then wait only for the
+   * cancelled build to end.
+   *
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#deferredIndexBuildCancelStatements(java.lang.String, java.lang.String)
+   */
+  @Override
+  public Collection<String> deferredIndexBuildCancelStatements(String tableName, String indexName) {
+    String schemaCondition = StringUtils.isEmpty(getSchemaName())
+        ? "n.nspname = current_schema()"
+        : "lower(n.nspname) = lower(" + makeStringLiteral(getSchemaName()) + ")";
+    return ImmutableList.of("SELECT pg_cancel_backend(p.pid)" + fromIndexBuildsInProgress("")
+        + " AND lower(ic.relname) = lower(" + makeStringLiteral(indexName) + ")"
+        + " AND lower(tc.relname) = lower(" + makeStringLiteral(tableName) + ") AND " + schemaCondition);
+  }
+
+
+  /**
+   * Sets {@code statement_timeout} to zero, {@code transaction_timeout} (PostgreSQL 17 and later) to zero, and
+   * {@code lock_timeout} as given, for the session; they may be set for the database user, and would otherwise stop
+   * long builds. Any user may change them for its own session. They are session settings, as concurrent builds cannot
+   * run in a transaction, so they are restored to what they were.
+   *
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#applyDeferredIndexSessionSettings(java.sql.Connection, java.time.Duration)
+   */
+  @Override
+  public List<String> applyDeferredIndexSessionSettings(Connection connection, Duration lockTimeout) {
+    try (Statement statement = connection.createStatement()) {
+      List<String> restore = new ArrayList<>();
+      String transactionTimeout;
+      try (ResultSet resultSet = statement.executeQuery("SELECT current_setting('statement_timeout'), current_setting('lock_timeout'),"
+          + " current_setting('transaction_timeout', true)")) {
+        resultSet.next();
+        restore.add("SET statement_timeout = " + makeStringLiteral(resultSet.getString(1)));
+        restore.add("SET lock_timeout = " + makeStringLiteral(resultSet.getString(2)));
+        transactionTimeout = resultSet.getString(3);
+      }
+      statement.execute("SET statement_timeout = 0");
+      statement.execute("SET lock_timeout = " + lockTimeout.toMillis());
+      if (transactionTimeout != null) {
+        statement.execute("SET transaction_timeout = 0");
+        restore.add("SET transaction_timeout = " + makeStringLiteral(transactionTimeout));
+      }
+      return restore;
+    } catch (SQLException e) {
+      throw new RuntimeSqlException("Error changing the session settings of a deferred index connection", e);
     }
   }
 
@@ -1083,11 +1209,37 @@ class PostgreSQLDialect extends SqlDialect {
 
 
   /**
+   * A statement cancelled (57014), for example by an upgrade with {@code pg_cancel_backend}, or chosen as the victim of
+   * a deadlock (40P01). Statement timeouts, which also report 57014, are switched off for builds.
+   *
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#isIndexBuildCancelled(java.sql.SQLException)
+   */
+  @Override
+  public boolean isIndexBuildCancelled(SQLException failure) {
+    return QUERY_CANCELED.equals(failure.getSQLState()) || DEADLOCK_DETECTED.equals(failure.getSQLState());
+  }
+
+
+  /**
    * @see org.alfasoftware.morf.jdbc.SqlDialect#isIndexAlreadyExistsFailure(java.sql.SQLException)
    */
   @Override
   public boolean isIndexAlreadyExistsFailure(SQLException failure) {
     return DUPLICATE_TABLE.equals(failure.getSQLState());
+  }
+
+
+  /**
+   * @param joins further joins, on the build {@code p} or its index {@code ic}, table {@code tc} and schema {@code n}.
+   * @return the FROM and WHERE clauses that select the index builds running in the current database.
+   */
+  private String fromIndexBuildsInProgress(String joins) {
+    return " FROM pg_stat_progress_create_index p"
+        + " JOIN pg_class ic ON ic.oid = p.index_relid"
+        + " JOIN pg_class tc ON tc.oid = p.relid"
+        + " JOIN pg_namespace n ON n.oid = ic.relnamespace"
+        + joins
+        + " WHERE p.datid = (SELECT oid FROM pg_database WHERE datname = current_database())";
   }
 
 

@@ -20,9 +20,13 @@ import static org.alfasoftware.morf.metadata.SchemaUtils.table;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import javax.sql.DataSource;
 
@@ -38,15 +42,25 @@ import org.apache.commons.logging.LogFactory;
  *
  * <p>The registry row is read again first, then the database: an index that is already valid only has its row
  * deleted; an invalid leftover of an earlier build is dropped and built again, unless another session is building it;
- * an absent index is built. A failed build is recorded, its leftover dropped at once on a connection of its own (a
- * leftover unique index would still reject duplicate rows on PostgreSQL, and the build's connection may be broken), and
- * the index parked when retrying cannot help or the attempts are used up. A failure reported after the index became
- * valid keeps the index. A name already taken means another build got there first only if the table has an index of
- * that name; otherwise it is an ordinary failure.</p>
+ * an absent index is built. A failed build is recorded at once, the index parked when retrying cannot help or the
+ * attempts are used up, and then its leftover dropped on a connection of its own (a leftover unique index would still
+ * reject duplicate rows on PostgreSQL, and the build's connection may be broken). The leftover of a build cancelled by
+ * another session is kept instead, as that session, such as an upgrade, may be about to drop, rename or rebuild the
+ * index. A failure reported after the index became valid keeps the index. A name already taken means another build got there first only if the table has an
+ * index of that name; otherwise it is an ordinary failure.</p>
+ *
+ * <p>Builds run with the session settings the dialect gives deferred index work, so that a statement or lock timeout
+ * the database user has does not stop them: they take as long as they need, by design. Dropping a leftover after a
+ * failure is the exception: it waits at most {@link #LEFTOVER_DROP_LOCK_TIMEOUT} for locks, so that a long transaction
+ * on the table cannot hold up the run; a leftover that cannot be dropped then is dropped by the next build. As the drop
+ * waits for locks more than once, it can take a few times that long.</p>
  *
  * @author Copyright (c) Alfa Financial Software Limited. 2026
  */
 class DeferredIndexBuilder {
+
+  /** The longest the drop of a failed build's leftover waits for each lock. */
+  static final Duration LEFTOVER_DROP_LOCK_TIMEOUT = Duration.ofSeconds(10);
 
   private static final Log log = LogFactory.getLog(DeferredIndexBuilder.class);
 
@@ -54,6 +68,7 @@ class DeferredIndexBuilder {
   private final SqlDialect sqlDialect;
   private final DeferredIndexesDAO dao;
   private final int maxAttempts;
+  private final Duration leftoverDropLockTimeout;
 
 
   /**
@@ -63,10 +78,23 @@ class DeferredIndexBuilder {
    * @param maxAttempts failed attempts after which an index is parked.
    */
   DeferredIndexBuilder(DataSource dataSource, SqlDialect sqlDialect, DeferredIndexesDAO dao, int maxAttempts) {
+    this(dataSource, sqlDialect, dao, maxAttempts, LEFTOVER_DROP_LOCK_TIMEOUT);
+  }
+
+
+  /**
+   * @param dataSource provides the connection each build runs on.
+   * @param sqlDialect the dialect of the schema.
+   * @param dao the registry of the schema.
+   * @param maxAttempts failed attempts after which an index is parked.
+   * @param leftoverDropLockTimeout the longest the drop of a failed build's leftover waits for locks.
+   */
+  DeferredIndexBuilder(DataSource dataSource, SqlDialect sqlDialect, DeferredIndexesDAO dao, int maxAttempts, Duration leftoverDropLockTimeout) {
     this.dataSource = dataSource;
     this.sqlDialect = sqlDialect;
     this.dao = dao;
     this.maxAttempts = maxAttempts;
+    this.leftoverDropLockTimeout = leftoverDropLockTimeout;
   }
 
 
@@ -81,30 +109,21 @@ class DeferredIndexBuilder {
       log.debug("Deferred index [" + tableName + "." + indexName + "] is not pending; nothing to build");
       return DeferredIndexBuildOutcome.NOT_PENDING;
     }
-    return onConnection(tableName, indexName, connection -> build(connection, row.get()));
+    return onConnection(tableName, indexName, Duration.ZERO, connection -> build(connection, row.get()));
   }
 
 
   /**
-   * Runs the work on a connection of its own, switched to autocommit for the duration when the dialect builds indexes
-   * outside transactions, then closes the connection.
+   * Runs the work on a connection of its own, prepared for deferred index work, then restores and closes the
+   * connection.
    *
+   * @param lockTimeout the longest a statement of the work may wait for locks; zero for no limit.
    * @return what the work returned.
    */
-  private <T> T onConnection(String tableName, String indexName, Function<Connection, T> work) {
-    Connection connection = open(tableName, indexName);
-    try {
-      if (!sqlDialect.deferredIndexBuildRequiresAutoCommit()) {
-        return work.apply(connection);
-      }
-      boolean autoCommit = switchToAutoCommit(connection, tableName, indexName);
-      try {
-        return work.apply(connection);
-      } finally {
-        restoreAutoCommit(connection, autoCommit);
-      }
-    } finally {
-      close(connection);
+  private <T> T onConnection(String tableName, String indexName, Duration lockTimeout, Function<Connection, T> work) {
+    try (WorkConnection connection = new WorkConnection(open(tableName, indexName))) {
+      connection.prepare(tableName, indexName, lockTimeout);
+      return work.apply(connection.connection);
     }
   }
 
@@ -117,47 +136,6 @@ class DeferredIndexBuilder {
       return dataSource.getConnection();
     } catch (SQLException e) {
       throw new RuntimeSqlException("Error building deferred index [" + tableName + "." + indexName + "]", e);
-    }
-  }
-
-
-  /**
-   * Switches the connection to autocommit.
-   *
-   * @return the autocommit setting to restore afterwards.
-   */
-  private boolean switchToAutoCommit(Connection connection, String tableName, String indexName) {
-    try {
-      boolean autoCommit = connection.getAutoCommit();
-      connection.setAutoCommit(true);
-      return autoCommit;
-    } catch (SQLException e) {
-      throw new RuntimeSqlException("Error building deferred index [" + tableName + "." + indexName + "]", e);
-    }
-  }
-
-
-  /**
-   * Restores the autocommit setting. A connection broken by the build, for example because its database session was
-   * ended, cannot be restored; that is logged and must not hide the outcome of the build.
-   */
-  private void restoreAutoCommit(Connection connection, boolean autoCommit) {
-    try {
-      connection.setAutoCommit(autoCommit);
-    } catch (SQLException e) {
-      log.warn("Could not restore autocommit on a deferred index connection; it is probably broken: " + e.getMessage());
-    }
-  }
-
-
-  /**
-   * Closes the connection; a broken connection that fails to close is logged, as for {@link #restoreAutoCommit}.
-   */
-  private void close(Connection connection) {
-    try {
-      connection.close();
-    } catch (SQLException e) {
-      log.warn("Could not close a deferred index connection; it is probably broken: " + e.getMessage());
     }
   }
 
@@ -187,22 +165,25 @@ class DeferredIndexBuilder {
         log.info("Dropping invalid deferred index [" + tableName + "." + indexName + "] left by an earlier build");
         execute(connection, sqlDialect.deferredIndexDropStatements(table, index));
       }
-      log.info("Building deferred index " + row);
+      log.info("Building deferred index [" + tableName + "." + indexName + "] on " + (index.isUnique() ? "unique " : "")
+          + "columns " + index.columnNames() + ", attempt " + (row.getAttempts() + 1));
+      long started = System.nanoTime();
       execute(connection, sqlDialect.deferredIndexDeploymentStatements(table, index));
+      log.info("Built deferred index [" + tableName + "." + indexName + "] in " + Duration.ofNanos(System.nanoTime() - started).toSeconds() + " s");
     } catch (SQLException e) {
       return failed(row, table, index, e);
     }
 
     dao.delete(tableName, indexName);
-    log.info("Built deferred index [" + tableName + "." + indexName + "]");
     return DeferredIndexBuildOutcome.BUILT;
   }
 
 
   /**
    * Handles a failed build: a name taken by an index on the table means another build got there first; an index that
-   * is valid after all, because the failure came after it was built, is kept; any other failure is recorded, its
-   * leftover dropped, and the index parked if retrying cannot help or the attempts are used up.
+   * is valid after all, because the failure came after it was built, is kept; any other failure is recorded, the index
+   * parked if retrying cannot help or the attempts are used up, and then its leftover dropped, unless the build was
+   * cancelled by another session.
    */
   private DeferredIndexBuildOutcome failed(DeferredIndex row, Table table, Index index, SQLException failure) {
     String tableName = row.getTableName();
@@ -212,18 +193,43 @@ class DeferredIndexBuilder {
         log.info("Deferred index [" + tableName + "." + indexName + "] was created by another session meanwhile: " + failure.getMessage());
         return DeferredIndexBuildOutcome.BUSY;
       }
-    } else if (builtDespiteFailure(tableName, indexName, table, index)) {
+      return recordFailure(row, failure);
+    }
+
+    Leftover leftover = leftover(tableName, indexName);
+    if (leftover == Leftover.VALID) {
       log.warn("Deferred index [" + tableName + "." + indexName + "] is valid although its build reported a failure; it is no"
           + " longer outstanding: " + failure.getMessage());
       dao.delete(tableName, indexName);
       return DeferredIndexBuildOutcome.BUILT;
     }
+    DeferredIndexBuildOutcome outcome = recordFailure(row, failure);
+    if (leftover == Leftover.INVALID) {
+      if (sqlDialect.isIndexBuildCancelled(failure)) {
+        log.info("Kept the invalid index the cancelled build of deferred index [" + tableName + "." + indexName + "] left"
+            + " behind, as the session that cancelled it, such as an upgrade, may be about to change the index; the next"
+            + " build of the index drops it first");
+      } else {
+        dropLeftover(table, index, outcome);
+      }
+    }
+    return outcome;
+  }
 
+
+  /**
+   * Records a failed attempt, parking the index if retrying cannot help or the attempts are used up.
+   *
+   * @return FAILED, or PARKED if the index is parked.
+   */
+  private DeferredIndexBuildOutcome recordFailure(DeferredIndex row, SQLException failure) {
+    String tableName = row.getTableName();
+    String indexName = row.getIndexName();
     boolean park = sqlDialect.isNonRetryableIndexBuildFailure(failure) || row.getAttempts() + 1 >= maxAttempts;
     DeferredIndexStatus status = park ? DeferredIndexStatus.PARKED : DeferredIndexStatus.PENDING;
     dao.recordFailure(tableName, indexName, status, failure.getMessage());
     log.warn("Failed to build deferred index [" + tableName + "." + indexName + "] (attempt " + (row.getAttempts() + 1) + ")"
-        + (park ? "; parked until it is un-parked" : "; it will be retried") + ": " + failure.getMessage());
+        + (park ? "; parked until the cause is fixed and it is un-parked" : "; it will be retried") + ": " + failure.getMessage());
     return park ? DeferredIndexBuildOutcome.PARKED : DeferredIndexBuildOutcome.FAILED;
   }
 
@@ -237,7 +243,7 @@ class DeferredIndexBuilder {
    */
   private boolean existsOnTable(String tableName, String indexName) {
     try {
-      return onConnection(tableName, indexName, connection -> sqlDialect.isIndexValid(connection, tableName, indexName).isPresent());
+      return onConnection(tableName, indexName, Duration.ZERO, connection -> sqlDialect.isIndexValid(connection, tableName, indexName).isPresent());
     } catch (RuntimeException e) {
       log.warn("Could not read whether deferred index [" + tableName + "." + indexName + "] exists after its name was"
           + " reported taken: " + e.getMessage());
@@ -248,42 +254,74 @@ class DeferredIndexBuilder {
 
   /**
    * Looks at what a failed build left in the database, on a connection of its own: the build's connection may be
-   * broken. A valid index is kept; an invalid leftover is dropped, unless a session is still building it (such as a
-   * session orphaned by a lost connection), as dropping it would wait for that session. Best effort: the next build
-   * drops what remains.
+   * broken. If the database cannot be read, the leftover is left to the next build.
    *
-   * @return whether the index is valid after all.
+   * @return what the failed build left.
    */
-  private boolean builtDespiteFailure(String tableName, String indexName, Table table, Index index) {
+  private Leftover leftover(String tableName, String indexName) {
     try {
-      return onConnection(tableName, indexName, connection -> builtDespiteFailure(connection, tableName, indexName, table, index));
+      return onConnection(tableName, indexName, Duration.ZERO, connection -> leftover(connection, tableName, indexName));
     } catch (RuntimeException e) {
-      log.warn("Could not drop what the failed build of deferred index [" + tableName + "." + indexName + "] left behind;"
-          + " the next build drops it: " + e.getMessage());
-      return false;
+      log.warn("Could not read what the failed build of deferred index [" + tableName + "." + indexName + "] left behind;"
+          + " the next build deals with it: " + e.getMessage());
+      return Leftover.UNKNOWN;
     }
   }
 
 
   /**
-   * Keeps a valid index, and drops an invalid leftover on the connection unless a session is still building it.
-   *
-   * @return whether the index is valid.
+   * @return what the failed build left: nothing, a valid index, an invalid one, or one a session is still building
+   *     (such as a session orphaned by a lost connection), which must not be dropped as the drop would wait for it.
    */
-  private boolean builtDespiteFailure(Connection connection, String tableName, String indexName, Table table, Index index) {
+  private Leftover leftover(Connection connection, String tableName, String indexName) {
     Optional<Boolean> valid = sqlDialect.isIndexValid(connection, tableName, indexName);
-    if (valid.isEmpty() || sqlDialect.isIndexBuildInProgress(connection, tableName, indexName).orElse(false)) {
-      return false;
+    if (valid.isEmpty()) {
+      return Leftover.NONE;
     }
-    if (valid.get()) {
-      return true;
+    if (sqlDialect.isIndexBuildInProgress(connection, tableName, indexName).orElse(false)) {
+      return Leftover.STILL_BUILDING;
     }
+    return valid.get() ? Leftover.VALID : Leftover.INVALID;
+  }
+
+
+  /**
+   * Drops the invalid index a failed build left, on a connection of its own, waiting at most
+   * {@link #leftoverDropLockTimeout} for each lock. Best effort: a leftover that cannot be dropped is kept, and the next
+   * build of the index drops it first.
+   *
+   * @param outcome the outcome recorded for the failed build.
+   */
+  private void dropLeftover(Table table, Index index, DeferredIndexBuildOutcome outcome) {
+    String name = "[" + table.getName() + "." + index.getName() + "]";
     try {
-      execute(connection, sqlDialect.deferredIndexDropStatements(table, index));
-      return false;
-    } catch (SQLException e) {
-      throw new RuntimeSqlException("Error dropping the leftover of deferred index [" + tableName + "." + indexName + "]", e);
+      onConnection(table.getName(), index.getName(), leftoverDropLockTimeout, connection -> {
+        try {
+          execute(connection, sqlDialect.deferredIndexDropStatements(table, index));
+          return null;
+        } catch (SQLException e) {
+          throw new RuntimeSqlException("Error dropping the leftover of deferred index " + name, e);
+        }
+      });
+      log.info("Dropped the invalid index the failed build of deferred index " + name + " left behind");
+    } catch (RuntimeException e) {
+      log.warn("Kept the invalid index the failed build of deferred index " + name + " left behind, as dropping it did not"
+          + " finish (" + rootMessage(e) + "); the next build of the index drops it first"
+          + (outcome == DeferredIndexBuildOutcome.PARKED ? ", which for a parked index is once it is un-parked" : "")
+          + (index.isUnique() ? ". Until then it may still reject rows with duplicate keys" : ""));
     }
+  }
+
+
+  /**
+   * @return the message of the deepest cause, which for SQL failures is the database's own.
+   */
+  private String rootMessage(Throwable throwable) {
+    Throwable cause = throwable;
+    while (cause.getCause() != null) {
+      cause = cause.getCause();
+    }
+    return cause.getMessage();
   }
 
 
@@ -295,6 +333,112 @@ class DeferredIndexBuilder {
       for (String sql : statements) {
         statement.execute(sql);
       }
+    }
+  }
+
+
+  /**
+   * What a failed build left in the database.
+   */
+  private enum Leftover {
+    /** No index of the name on the table. */
+    NONE,
+    /** A valid index: the failure came after the index was built. */
+    VALID,
+    /** An invalid index, to be dropped. */
+    INVALID,
+    /** An index a session is still building. */
+    STILL_BUILDING,
+    /** The database could not be read. */
+    UNKNOWN
+  }
+
+
+  /**
+   * A connection prepared for deferred index work: in autocommit when the dialect builds outside transactions, and with
+   * the dialect's session settings. Closing it restores both and closes the connection. A connection broken by the
+   * work, for example because its database session was ended, cannot be restored; that does not hide the outcome of the
+   * work, and is only logged at DEBUG, as the failure of the work is logged already. Any other failure to restore is
+   * logged at WARN, as the connection may go back to its pool with changed settings.
+   */
+  private final class WorkConnection implements AutoCloseable {
+
+    private final Connection connection;
+    private Boolean previousAutoCommit;
+    private List<String> restoreStatements = List.of();
+
+
+    /**
+     * @param connection the connection.
+     */
+    WorkConnection(Connection connection) {
+      this.connection = connection;
+    }
+
+
+    /**
+     * Switches to autocommit if the dialect needs it, then applies the session settings.
+     *
+     * @param lockTimeout the longest a statement may wait for locks; zero for no limit.
+     */
+    void prepare(String tableName, String indexName, Duration lockTimeout) {
+      if (sqlDialect.deferredIndexBuildRequiresAutoCommit()) {
+        try {
+          boolean autoCommit = connection.getAutoCommit();
+          connection.setAutoCommit(true);
+          previousAutoCommit = autoCommit;
+        } catch (SQLException e) {
+          throw new RuntimeSqlException("Error building deferred index [" + tableName + "." + indexName + "]", e);
+        }
+      }
+      restoreStatements = sqlDialect.applyDeferredIndexSessionSettings(connection, lockTimeout);
+    }
+
+
+    /**
+     * Restores the session settings and autocommit, then closes the connection.
+     *
+     * @see java.lang.AutoCloseable#close()
+     */
+    @Override
+    public void close() {
+      List<SQLException> problems = new ArrayList<>();
+      if (!restoreStatements.isEmpty()) {
+        try {
+          execute(connection, restoreStatements);
+        } catch (SQLException e) {
+          problems.add(e);
+        }
+      }
+      if (previousAutoCommit != null) {
+        try {
+          connection.setAutoCommit(previousAutoCommit);
+        } catch (SQLException e) {
+          problems.add(e);
+        }
+      }
+      try {
+        connection.close();
+      } catch (SQLException e) {
+        problems.add(e);
+      }
+      if (problems.isEmpty()) {
+        return;
+      }
+      String messages = problems.stream().map(SQLException::getMessage).distinct().collect(Collectors.joining("; "));
+      if (problems.stream().allMatch(this::isConnectionLost)) {
+        log.debug("A deferred index connection lost by its work could not be restored or closed: " + messages);
+      } else {
+        log.warn("A deferred index connection could not be restored or closed; it may go back to its pool with changed settings: " + messages);
+      }
+    }
+
+
+    /**
+     * @return whether the failure is a lost connection: SQL state class 08.
+     */
+    private boolean isConnectionLost(SQLException failure) {
+      return failure.getSQLState() != null && failure.getSQLState().startsWith("08");
     }
   }
 }

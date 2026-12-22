@@ -65,6 +65,29 @@
  * skipped until an operator fixes the cause and calls
  * {@link org.alfasoftware.morf.upgrade.deferredindexes.DeferredIndexService#unpark(String, String)}.
  * {@link org.alfasoftware.morf.upgrade.deferredindexes.DeferredIndexService#getOutstanding()} lists what is left.</p>
+ * <p>A failure is recorded as soon as the build fails. The invalid index a failed build leaves behind is then dropped,
+ * waiting only a few seconds for each lock so that a long transaction on the table cannot hold up the run; a leftover
+ * that cannot be dropped then is kept, and the next build of the index drops it first. Until it is dropped, a unique
+ * leftover may still reject rows with duplicate keys on PostgreSQL.</p>
+ * <p>Builds take as long as they need, by design: each task switches off, for its own session, the statement and lock
+ * timeouts its database user may have (on PostgreSQL, {@code statement_timeout}, {@code lock_timeout} and, from
+ * PostgreSQL 17, {@code transaction_timeout}; any user may change them for its own session), and restores them before
+ * handing the connection back. As the settings are session
+ * settings, a connection pooler in transaction mode (such as PgBouncer) must not sit between the build and the
+ * database.</p>
+ * <p>{@link org.alfasoftware.morf.upgrade.deferredindexes.DeferredIndexService#getBuildProgress(String, String)} reads,
+ * from the database, how far a running build has got, whichever node runs it: on PostgreSQL its phase, blocks, how long
+ * it has run and the sessions it is waiting for, such as a long report; on Oracle only that an online build is running.
+ * Nothing is stored, so the progress cannot go stale.</p>
+ * <p>A build goes on in the database after the node that started it stops. An upgrade with steps to apply therefore
+ * first cancels, with its first statements, any build of the outstanding indexes on the tables its steps modify, so
+ * that its DDL does not wait for them; those indexes stay outstanding and are built again after the upgrade, the
+ * cancelled build counting as a failed attempt. The leftover of a cancelled build is kept for the next build to drop,
+ * as the upgrade may be about to change the index. A step that runs portable SQL without declaring the tables it
+ * modifies with {@link org.alfasoftware.morf.upgrade.UpgradeModifies} is taken to modify every table. Where a build
+ * running as the upgrade is planned cannot be cancelled (on Oracle, or on PostgreSQL by a user without the privileges
+ * of the build's role or of {@code pg_signal_backend}), the upgrade stops with a message naming the index, before
+ * changing anything.</p>
  *
  * <h2>Adopter responsibilities</h2>
  * <ul>
@@ -73,20 +96,20 @@
  *   {@link org.alfasoftware.morf.upgrade.deferredindexes.DeferredIndexBuildOutcome#BUSY}), but wastes work.</li>
  *   <li>Run them again, after a restart or periodically, while {@code getBuildTasks()} returns anything: a build that
  *   failed, or found another session building the index, leaves it pending.</li>
- *   <li>Never run build tasks while an upgrade of the same schema can run. An upgrade reads the table once, at its
+ *   <li>Never start build tasks while an upgrade of the same schema can run. An upgrade reads the table once, at its
  *   start: an index built while it runs is still taken to be absent, so a later step that removes the index emits no
- *   DROP and leaves an index the schema does not have. On PostgreSQL the upgrade's DDL on the table also waits for the
- *   running build.</li>
+ *   DROP and leaves an index the schema does not have. Builds already running when an upgrade starts are dealt with by
+ *   the upgrade, as above.</li>
  *   <li>Run the tasks outside any transaction, and do not hold a lock through a long REPEATABLE READ or SERIALIZABLE
  *   transaction while they run: on PostgreSQL a concurrent build waits for every transaction with an older snapshot,
- *   including the caller's. A statement timeout set for the database user makes large builds fail.</li>
- *   <li>Use the same database user for every run: on PostgreSQL the progress of another user's index build is hidden, so
- *   a run under a different user cannot tell that the index is being built.</li>
+ *   including the caller's.</li>
+ *   <li>Use the same database user for every run and for the upgrade: on PostgreSQL the progress of another user's index
+ *   build is hidden, so a run under a different user cannot tell that the index is being built, and an upgrade cannot
+ *   find it to cancel it.</li>
  *   <li>Allow two connections per running task: the build's own, and one for the registry writes and for dropping the
  *   leftover of a failed build.</li>
- *   <li>A node that stops during a build can leave its database session building on PostgreSQL until the database
- *   notices the lost client; meanwhile the task for that index reports BUSY, and an upgrade's DDL on the table waits
- *   for the session.</li>
+ *   <li>A node that stops during a build can leave its database session building on PostgreSQL until the build ends;
+ *   meanwhile the task for that index reports BUSY.</li>
  *   <li>On Oracle, online builds need Enterprise Edition. If the connection is lost after the database finished a build,
  *   the index keeps the PARALLEL and NOLOGGING attributes it was built with.</li>
  *   <li>Schema change adaptors that rebuild an index must keep its deferred flag; otherwise the index is built during

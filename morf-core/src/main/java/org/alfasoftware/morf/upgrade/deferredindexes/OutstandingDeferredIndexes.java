@@ -15,6 +15,8 @@
 
 package org.alfasoftware.morf.upgrade.deferredindexes;
 
+import java.util.List;
+
 import org.alfasoftware.morf.metadata.Schema;
 
 /**
@@ -26,15 +28,18 @@ public final class OutstandingDeferredIndexes {
 
   private final Schema sourceSchema;
   private final DeferredIndexSession session;
+  private final List<DeferredIndex> presentIndexes;
 
 
   /**
    * @param sourceSchema the schema as read from the database, with the outstanding indexes that are not built added.
    * @param session the outstanding indexes, primed from the registry.
+   * @param presentIndexes the outstanding indexes that are in the database: built, or invalid, or being built.
    */
-  OutstandingDeferredIndexes(Schema sourceSchema, DeferredIndexSession session) {
+  OutstandingDeferredIndexes(Schema sourceSchema, DeferredIndexSession session, List<DeferredIndex> presentIndexes) {
     this.sourceSchema = sourceSchema;
     this.session = session;
+    this.presentIndexes = List.copyOf(presentIndexes);
   }
 
 
@@ -52,5 +57,13 @@ public final class OutstandingDeferredIndexes {
    */
   public DeferredIndexSession newSession() {
     return session.copy();
+  }
+
+
+  /**
+   * @return the outstanding indexes that are in the database: built, or invalid, or being built.
+   */
+  public List<DeferredIndex> getPresentIndexes() {
+    return presentIndexes;
   }
 }

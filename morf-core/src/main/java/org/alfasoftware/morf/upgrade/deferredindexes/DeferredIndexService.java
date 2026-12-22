@@ -16,10 +16,12 @@
 package org.alfasoftware.morf.upgrade.deferredindexes;
 
 import java.util.List;
+import java.util.Optional;
 
 import javax.sql.DataSource;
 
 import org.alfasoftware.morf.jdbc.ConnectionResources;
+import org.alfasoftware.morf.jdbc.IndexBuildProgress;
 import org.alfasoftware.morf.jdbc.SqlDialect;
 import org.alfasoftware.morf.upgrade.UpgradeConfigAndContext;
 
@@ -57,6 +59,17 @@ public interface DeferredIndexService {
 
 
   /**
+   * Reads, from the database, how far a build of an outstanding index has got, whichever session or node runs it. The
+   * progress is never stored: it is read live each time, so it cannot go stale.
+   *
+   * @param tableName the table.
+   * @param indexName the index.
+   * @return the progress of the running build, or empty if none is running or the database cannot tell.
+   */
+  Optional<IndexBuildProgress> getBuildProgress(String tableName, String indexName);
+
+
+  /**
    * Creates the {@link DeferredIndexService} of a schema.
    */
   class Factory {
@@ -83,7 +96,8 @@ public interface DeferredIndexService {
     public DeferredIndexService create(ConnectionResources connectionResources, DataSource dataSource, UpgradeConfigAndContext upgradeConfigAndContext) {
       SqlDialect sqlDialect = connectionResources.sqlDialect();
       DeferredIndexesDAO dao = new DeferredIndexesDAO(dataSource, sqlDialect);
-      return new DeferredIndexServiceImpl(dao, new DeferredIndexBuilder(dataSource, sqlDialect, dao, upgradeConfigAndContext.getDeferredIndexMaxAttempts()));
+      return new DeferredIndexServiceImpl(dao, new DeferredIndexBuilder(dataSource, sqlDialect, dao, upgradeConfigAndContext.getDeferredIndexMaxAttempts()),
+        new DeferredIndexProgressReader(dataSource, sqlDialect));
     }
   }
 }

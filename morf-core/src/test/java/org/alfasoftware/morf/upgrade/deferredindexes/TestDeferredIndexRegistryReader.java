@@ -35,8 +35,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
-import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.function.Function;
 
 import javax.sql.DataSource;
 
@@ -108,6 +108,7 @@ public class TestDeferredIndexRegistryReader {
     assertTrue(added.isDeferred());
     assertEquals(List.of("postcode"), added.columnNames());
     assertTrue(outstanding.newSession().isOutstandingAndAbsent("Customer", "Customer_2"));
+    assertTrue(outstanding.getPresentIndexes().isEmpty());
   }
 
 
@@ -151,6 +152,7 @@ public class TestDeferredIndexRegistryReader {
     DeferredIndexSession session = outstanding.newSession();
     assertTrue(session.isOutstanding("Customer", "Customer_1"));
     assertFalse(session.isOutstandingAndAbsent("Customer", "Customer_1"));
+    assertEquals(List.of("customer_1"), outstanding.getPresentIndexes().stream().map(DeferredIndex::getIndexName).collect(Collectors.toList()));
   }
 
 

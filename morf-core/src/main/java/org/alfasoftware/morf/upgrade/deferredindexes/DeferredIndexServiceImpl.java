@@ -16,7 +16,10 @@
 package org.alfasoftware.morf.upgrade.deferredindexes;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.stream.Collectors;
+
+import org.alfasoftware.morf.jdbc.IndexBuildProgress;
 
 /**
  * The {@link DeferredIndexService} of one schema.
@@ -27,15 +30,18 @@ final class DeferredIndexServiceImpl implements DeferredIndexService {
 
   private final DeferredIndexesDAO dao;
   private final DeferredIndexBuilder builder;
+  private final DeferredIndexProgressReader progressReader;
 
 
   /**
    * @param dao the registry of the schema.
    * @param builder builds the indexes of the schema.
+   * @param progressReader reads the progress of running builds.
    */
-  DeferredIndexServiceImpl(DeferredIndexesDAO dao, DeferredIndexBuilder builder) {
+  DeferredIndexServiceImpl(DeferredIndexesDAO dao, DeferredIndexBuilder builder, DeferredIndexProgressReader progressReader) {
     this.dao = dao;
     this.builder = builder;
+    this.progressReader = progressReader;
   }
 
 
@@ -65,6 +71,15 @@ final class DeferredIndexServiceImpl implements DeferredIndexService {
   @Override
   public boolean unpark(String tableName, String indexName) {
     return dao.unpark(tableName, indexName);
+  }
+
+
+  /**
+   * @see org.alfasoftware.morf.upgrade.deferredindexes.DeferredIndexService#getBuildProgress(java.lang.String, java.lang.String)
+   */
+  @Override
+  public Optional<IndexBuildProgress> getBuildProgress(String tableName, String indexName) {
+    return progressReader.read(tableName, indexName);
   }
 
 

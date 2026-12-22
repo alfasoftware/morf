@@ -100,6 +100,17 @@ public final class DeferredIndexSession {
 
 
   /**
+   * @return the outstanding indexes, as {@code Table.Index}, grouped by table.
+   */
+  public List<String> getOutstandingIndexNames() {
+    return outstanding.values().stream()
+        .flatMap(indexes -> indexes.values().stream())
+        .map(index -> index.tableName + "." + index.indexName)
+        .collect(Collectors.toList());
+  }
+
+
+  /**
    * @param tableName the table.
    * @param indexName the index.
    * @return true if the index is outstanding.

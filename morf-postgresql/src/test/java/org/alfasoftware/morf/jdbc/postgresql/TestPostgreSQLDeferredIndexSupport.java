@@ -23,7 +23,11 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -31,12 +35,19 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 
+import org.alfasoftware.morf.jdbc.IndexBuildProgress;
+import org.alfasoftware.morf.jdbc.IndexBuildProgress.BlockingSession;
 import org.alfasoftware.morf.jdbc.RuntimeSqlException;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 /**
  * Tests the catalogue checks and failure classification {@link PostgreSQLDialect} provides for deferred indexes. The
@@ -214,6 +225,280 @@ public class TestPostgreSQLDeferredIndexSupport {
 
 
   /**
+   * The progress of a running build gives its phase, session, blocks, how long it has run and whether the current user
+   * may cancel it; the query matches the index, its table and the configured schema in the current database.
+   */
+  @Test
+  public void testIndexBuildProgress() throws SQLException {
+    // given
+    PreparedStatement blockersStatement = givenNoBlockingSessions();
+    when(resultSet.next()).thenReturn(true);
+    when(resultSet.getInt(1)).thenReturn(1234);
+    when(resultSet.getString(2)).thenReturn("building index: scanning table");
+    when(resultSet.getLong(3)).thenReturn(500L);
+    when(resultSet.getLong(4)).thenReturn(2000L);
+    when(resultSet.getDouble(5)).thenReturn(150.4);
+    when(resultSet.getBoolean(6)).thenReturn(true);
+
+    // when
+    Optional<IndexBuildProgress> progress = new PostgreSQLDialect("testschema").indexBuildProgress(connection, "Customer", "Customer_1");
+
+    // then
+    assertEquals("building index: scanning table", progress.get().getPhase());
+    assertEquals(Optional.of("1234"), progress.get().getSessionId());
+    assertEquals(Optional.of(Duration.ofSeconds(150)), progress.get().getElapsed());
+    assertEquals(500L, progress.get().getBlocksDone());
+    assertEquals(2000L, progress.get().getBlocksTotal());
+    assertTrue(progress.get().isCancellable());
+    assertFalse(progress.get().isWaiting());
+    verify(blockersStatement).setInt(1, 1234);
+    String sql = preparedSql("pg_stat_progress_create_index");
+    assertThat(sql, allOf(containsString("pg_stat_activity"), containsString("pg_has_role(a.usesysid, 'USAGE')"),
+      containsString("pg_has_role('pg_signal_backend', 'USAGE')"), containsString("NOT r.rolsuper OR"),
+      containsString("p.datid = (SELECT oid FROM pg_database WHERE datname = current_database())")));
+    verify(statement).setString(1, "Customer_1");
+    verify(statement).setString(2, "Customer");
+    verify(statement).setString(3, "testschema");
+  }
+
+
+  /**
+   * A build waiting for other sessions names them, with their state, transaction age and application.
+   */
+  @Test
+  public void testIndexBuildProgressWaiting() throws SQLException {
+    // given
+    PreparedStatement blockersStatement = mock(PreparedStatement.class);
+    ResultSet blockers = mock(ResultSet.class);
+    when(connection.prepareStatement(contains("pg_blocking_pids"))).thenReturn(blockersStatement);
+    when(blockersStatement.executeQuery()).thenReturn(blockers);
+    when(blockers.next()).thenReturn(true, false);
+    when(blockers.getInt(1)).thenReturn(5678);
+    when(blockers.getString(2)).thenReturn("idle in transaction");
+    when(blockers.getDouble(3)).thenReturn(7380.0);
+    when(blockers.getString(4)).thenReturn("psql");
+    when(resultSet.next()).thenReturn(true);
+    when(resultSet.getInt(1)).thenReturn(1234);
+    when(resultSet.getString(2)).thenReturn("waiting for old snapshots");
+
+    // when
+    IndexBuildProgress progress = new PostgreSQLDialect("testschema").indexBuildProgress(connection, "Customer", "Customer_1").get();
+
+    // then
+    assertTrue(progress.isWaiting());
+    List<BlockingSession> sessions = progress.getBlockingSessions();
+    assertEquals(1, sessions.size());
+    assertEquals("5678", sessions.get(0).getSessionId());
+    assertEquals(Optional.of("idle in transaction"), sessions.get(0).getState());
+    assertEquals(Optional.of(Duration.ofSeconds(7380)), sessions.get(0).getTransactionAge());
+    assertEquals(Optional.of("psql"), sessions.get(0).getApplicationName());
+  }
+
+
+  /**
+   * Values the current user may not see are unknown, not zero.
+   */
+  @Test
+  public void testIndexBuildProgressHiddenValues() throws SQLException {
+    // given
+    givenNoBlockingSessions();
+    when(resultSet.next()).thenReturn(true);
+    when(resultSet.getString(2)).thenReturn("building index");
+    when(resultSet.wasNull()).thenReturn(true);
+
+    // when
+    IndexBuildProgress progress = new PostgreSQLDialect("testschema").indexBuildProgress(connection, "Customer", "Customer_1").get();
+
+    // then
+    assertEquals(Optional.empty(), progress.getElapsed());
+  }
+
+
+  /**
+   * No build of the index running gives no progress.
+   */
+  @Test
+  public void testIndexBuildProgressNone() throws SQLException {
+    // given
+    when(resultSet.next()).thenReturn(false);
+
+    // when
+    Optional<IndexBuildProgress> progress = new PostgreSQLDialect("testschema").indexBuildProgress(connection, "Customer", "Customer_1");
+
+    // then
+    assertEquals(Optional.empty(), progress);
+  }
+
+
+  /**
+   * Before PostgreSQL 12 the progress view does not exist, so no progress can be told.
+   */
+  @Test
+  public void testIndexBuildProgressUnknown() throws SQLException {
+    // given
+    when(statement.executeQuery()).thenThrow(new SQLException("relation \"pg_stat_progress_create_index\" does not exist", "42P01"));
+
+    // when
+    Optional<IndexBuildProgress> progress = new PostgreSQLDialect("testschema").indexBuildProgress(connection, "Customer", "Customer_1");
+
+    // then
+    assertEquals(Optional.empty(), progress);
+  }
+
+
+  /**
+   * Any other error reading the progress is thrown.
+   */
+  @Test
+  public void testIndexBuildProgressError() throws SQLException {
+    // given
+    when(statement.executeQuery()).thenThrow(new SQLException("connection lost", "08006"));
+    PostgreSQLDialect dialect = new PostgreSQLDialect("testschema");
+
+    // when / then
+    assertThrows(RuntimeSqlException.class, () -> dialect.indexBuildProgress(connection, "Customer", "Customer_1"));
+  }
+
+
+  /**
+   * Cancelling a build cancels the session building the index on the table in the configured schema of the current
+   * database, with the names as literals so that the statement can run as part of an upgrade script.
+   */
+  @Test
+  public void testCancelStatements() {
+    // when
+    Collection<String> statements = new PostgreSQLDialect("testschema").deferredIndexBuildCancelStatements("Customer", "Customer_1");
+
+    // then
+    assertEquals(1, statements.size());
+    assertThat(statements.iterator().next(), allOf(
+      containsString("SELECT pg_cancel_backend(p.pid) FROM pg_stat_progress_create_index p"),
+      containsString("p.datid = (SELECT oid FROM pg_database WHERE datname = current_database())"),
+      containsString("lower(ic.relname) = lower('Customer_1')"),
+      containsString("lower(tc.relname) = lower('Customer')"),
+      containsString("lower(n.nspname) = lower('testschema')")));
+  }
+
+
+  /**
+   * Without a configured schema, the build of the index in the current schema is cancelled.
+   */
+  @Test
+  public void testCancelStatementsWithoutSchema() {
+    // when
+    Collection<String> statements = new PostgreSQLDialect(null).deferredIndexBuildCancelStatements("Customer", "Customer_1");
+
+    // then
+    assertThat(statements.iterator().next(), containsString("n.nspname = current_schema()"));
+  }
+
+
+  /**
+   * The session settings switch off the statement timeout and set the lock timeout, after reading the settings they
+   * replace; the statements returned put those back.
+   */
+  @Test
+  public void testSessionSettings() throws SQLException {
+    // given
+    Statement sessionStatement = mock(Statement.class);
+    when(connection.createStatement()).thenReturn(sessionStatement);
+    when(sessionStatement.executeQuery(anyString())).thenReturn(resultSet);
+    when(resultSet.next()).thenReturn(true);
+    when(resultSet.getString(1)).thenReturn("5s");
+    when(resultSet.getString(2)).thenReturn("0");
+
+    // when
+    List<String> restore = new PostgreSQLDialect("testschema").applyDeferredIndexSessionSettings(connection, Duration.ofSeconds(10));
+
+    // then
+    InOrder order = inOrder(sessionStatement);
+    order.verify(sessionStatement).executeQuery("SELECT current_setting('statement_timeout'), current_setting('lock_timeout'),"
+        + " current_setting('transaction_timeout', true)");
+    order.verify(sessionStatement).execute("SET statement_timeout = 0");
+    order.verify(sessionStatement).execute("SET lock_timeout = 10000");
+    verify(sessionStatement, never()).execute("SET transaction_timeout = 0");
+    assertEquals(List.of("SET statement_timeout = '5s'", "SET lock_timeout = '0'"), restore);
+  }
+
+
+  /**
+   * From PostgreSQL 17, the transaction timeout is switched off too, as it also applies to the transactions of a
+   * concurrent build, and put back afterwards.
+   */
+  @Test
+  public void testSessionSettingsWithTransactionTimeout() throws SQLException {
+    // given
+    Statement sessionStatement = mock(Statement.class);
+    when(connection.createStatement()).thenReturn(sessionStatement);
+    when(sessionStatement.executeQuery(anyString())).thenReturn(resultSet);
+    when(resultSet.next()).thenReturn(true);
+    when(resultSet.getString(1)).thenReturn("0");
+    when(resultSet.getString(2)).thenReturn("0");
+    when(resultSet.getString(3)).thenReturn("15min");
+
+    // when
+    List<String> restore = new PostgreSQLDialect("testschema").applyDeferredIndexSessionSettings(connection, Duration.ZERO);
+
+    // then
+    verify(sessionStatement).execute("SET transaction_timeout = 0");
+    assertEquals(List.of("SET statement_timeout = '0'", "SET lock_timeout = '0'", "SET transaction_timeout = '15min'"), restore);
+  }
+
+
+  /**
+   * No lock timeout is set as zero, which PostgreSQL takes as no limit.
+   */
+  @Test
+  public void testSessionSettingsWithoutLockTimeout() throws SQLException {
+    // given
+    Statement sessionStatement = mock(Statement.class);
+    when(connection.createStatement()).thenReturn(sessionStatement);
+    when(sessionStatement.executeQuery(anyString())).thenReturn(resultSet);
+    when(resultSet.next()).thenReturn(true);
+    when(resultSet.getString(1)).thenReturn("0");
+    when(resultSet.getString(2)).thenReturn("1min");
+
+    // when
+    new PostgreSQLDialect("testschema").applyDeferredIndexSessionSettings(connection, Duration.ZERO);
+
+    // then
+    verify(sessionStatement).execute("SET lock_timeout = 0");
+  }
+
+
+  /**
+   * A session whose settings cannot be changed is an error.
+   */
+  @Test
+  public void testSessionSettingsError() throws SQLException {
+    // given
+    when(connection.createStatement()).thenThrow(new SQLException("connection lost", "08006"));
+    PostgreSQLDialect dialect = new PostgreSQLDialect("testschema");
+
+    // when / then
+    assertThrows(RuntimeSqlException.class, () -> dialect.applyDeferredIndexSessionSettings(connection, Duration.ZERO));
+  }
+
+
+  /**
+   * A build cancelled by another session, or chosen as a deadlock victim, is reported as cancelled.
+   */
+  @Test
+  public void testCancelledBuild() {
+    // given
+    PostgreSQLDialect dialect = new PostgreSQLDialect("testschema");
+
+    // when
+    boolean cancelled = dialect.isIndexBuildCancelled(new SQLException("canceling statement due to user request", "57014"));
+
+    // then
+    assertTrue(cancelled);
+    assertTrue(dialect.isIndexBuildCancelled(new SQLException("deadlock detected", "40P01")));
+    assertFalse(dialect.isIndexBuildCancelled(new SQLException("could not create unique index", "23505")));
+  }
+
+
+  /**
    * Duplicate keys for a unique index cannot be fixed by retrying.
    */
   @Test
@@ -338,6 +623,30 @@ public class TestPostgreSQLDeferredIndexSupport {
 
     // then
     assertFalse(alreadyExists);
+  }
+
+
+  /**
+   * The blockers query returns no rows.
+   *
+   * @return the statement of the blockers query.
+   */
+  private PreparedStatement givenNoBlockingSessions() throws SQLException {
+    PreparedStatement blockersStatement = mock(PreparedStatement.class);
+    when(connection.prepareStatement(contains("pg_blocking_pids"))).thenReturn(blockersStatement);
+    when(blockersStatement.executeQuery()).thenReturn(mock(ResultSet.class));
+    return blockersStatement;
+  }
+
+
+  /**
+   * @param marker text only the wanted SQL contains.
+   * @return the SQL the dialect prepared that contains the marker.
+   */
+  private String preparedSql(String marker) throws SQLException {
+    ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+    verify(connection, atLeastOnce()).prepareStatement(sql.capture());
+    return sql.getAllValues().stream().filter(value -> value.contains(marker)).findFirst().orElseThrow();
   }
 
 

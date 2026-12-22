@@ -11,11 +11,15 @@ import org.alfasoftware.morf.metadata.Schema;
 import org.alfasoftware.morf.metadata.Table;
 import org.alfasoftware.morf.sql.Statement;
 import org.alfasoftware.morf.upgrade.deferredindexes.DeferredIndexSession;
+import org.apache.commons.logging.Log;
+import org.apache.commons.logging.LogFactory;
 
 /**
  * Common code between SchemaChangeVisitor implementors
  */
 public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor {
+
+  private static final Log log = LogFactory.getLog(AbstractSchemaChangeVisitor.class);
 
   protected Schema     currentSchema;
   protected SqlDialect sqlDialect;
@@ -314,6 +318,7 @@ public abstract class AbstractSchemaChangeVisitor implements SchemaChangeVisitor
     if (ignoredIndex != null) {
       writeStatements(sqlDialect.renameIndexStatements(physical(currentSchema.getTable(tableName)), ignoredIndex.getName(), index.getName()));
     } else if (deferredIndexPolicy.canDefer(index, sqlDialect, currentSchema)) {
+      if (log.isDebugEnabled()) log.debug("Deferring index [" + tableName + "." + index.getName() + "]: recorded as outstanding, to be built after the upgrade");
       writeRegistryStatements(deferredIndexSession.register(tableName, index));
     } else {
       writeStatements(sqlDialect.addIndexStatements(physical(currentSchema.getTable(tableName)), index));

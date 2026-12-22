@@ -17,11 +17,16 @@ package org.alfasoftware.morf.jdbc;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 
 import org.junit.Test;
@@ -67,6 +72,71 @@ public class TestSqlDialectDeferredIndexDefaults {
 
 
   /**
+   * Where the dialect cannot tell whether a build is running, there is no progress.
+   */
+  @Test
+  public void testNoProgress() {
+    // when
+    Optional<IndexBuildProgress> progress = dialect.indexBuildProgress(connection, "Customer", "Customer_1");
+
+    // then
+    assertEquals(Optional.empty(), progress);
+  }
+
+
+  /**
+   * Where the dialect can only tell that a build is running, the progress says just that, and the build cannot be
+   * cancelled.
+   */
+  @Test
+  public void testProgressOfRunningBuild() {
+    // given
+    doReturn(Optional.of(true)).when(dialect).isIndexBuildInProgress(connection, "Customer", "Customer_1");
+
+    // when
+    Optional<IndexBuildProgress> progress = dialect.indexBuildProgress(connection, "Customer", "Customer_1");
+
+    // then
+    assertEquals(IndexBuildProgress.IN_PROGRESS, progress.get().getPhase());
+    assertFalse(progress.get().isCancellable());
+    assertFalse(progress.get().isWaiting());
+    assertTrue(progress.get().getBlockingSessions().isEmpty());
+    assertEquals("in progress", progress.get().toString());
+  }
+
+
+  /**
+   * No build running gives no progress.
+   */
+  @Test
+  public void testNoProgressWithoutRunningBuild() {
+    // given
+    doReturn(Optional.of(false)).when(dialect).isIndexBuildInProgress(connection, "Customer", "Customer_1");
+
+    // when
+    Optional<IndexBuildProgress> progress = dialect.indexBuildProgress(connection, "Customer", "Customer_1");
+
+    // then
+    assertEquals(Optional.empty(), progress);
+  }
+
+
+  /**
+   * Builds cannot be cancelled, and the session settings are left alone.
+   */
+  @Test
+  public void testNoCancelNorSessionSettings() {
+    // when
+    List<String> restore = dialect.applyDeferredIndexSessionSettings(connection, Duration.ofSeconds(10));
+
+    // then
+    assertTrue(restore.isEmpty());
+    assertTrue(dialect.deferredIndexBuildCancelStatements("Customer", "Customer_1").isEmpty());
+    verifyNoInteractions(connection);
+  }
+
+
+  /**
    * No failure is classified as non-retryable or as an existing index.
    */
   @Test
@@ -80,5 +150,6 @@ public class TestSqlDialectDeferredIndexDefaults {
     // then
     assertFalse(nonRetryable);
     assertFalse(dialect.isIndexAlreadyExistsFailure(failure));
+    assertFalse(dialect.isIndexBuildCancelled(new SQLException("canceling statement due to user request", "57014")));
   }
 }

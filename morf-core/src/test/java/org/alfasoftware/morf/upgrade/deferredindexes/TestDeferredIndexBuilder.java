@@ -24,6 +24,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -31,6 +32,7 @@ import static org.mockito.Mockito.when;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 
@@ -408,7 +410,114 @@ public class TestDeferredIndexBuilder {
     assertEquals(DeferredIndexBuildOutcome.FAILED, outcome);
     verify(freshStatement).execute("DROP");
     verify(statement, never()).execute("DROP");
-    verify(fresh).close();
+    verify(fresh, times(2)).close();
+  }
+
+
+  /**
+   * The failure is recorded before the leftover is dropped, so that it is known at once even when the drop has to wait.
+   */
+  @Test
+  public void testFailureRecordedBeforeLeftoverDropped() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty(), Optional.of(false));
+    when(statement.execute("CREATE")).thenThrow(new SQLException("terminating connection due to administrator command", "57P01"));
+
+    // when
+    builder.build("Customer", "Customer_1");
+
+    // then
+    InOrder order = inOrder(dao, statement);
+    order.verify(dao).recordFailure("Customer", "Customer_1", DeferredIndexStatus.PENDING, "terminating connection due to administrator command");
+    order.verify(statement).execute("DROP");
+  }
+
+
+  /**
+   * The leftover is dropped with a short lock timeout, so that the drop gives up rather than wait for long
+   * transactions on the table.
+   */
+  @Test
+  public void testLeftoverDroppedWithLockTimeout() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty(), Optional.of(false));
+    when(statement.execute("CREATE")).thenThrow(new SQLException("terminating connection due to administrator command", "57P01"));
+
+    // when
+    builder.build("Customer", "Customer_1");
+
+    // then
+    InOrder order = inOrder(dialect, statement);
+    order.verify(dialect).applyDeferredIndexSessionSettings(connection, Duration.ofSeconds(10));
+    order.verify(statement).execute("DROP");
+  }
+
+
+  /**
+   * A drop that gives up keeps the leftover: the failure stays recorded, the run goes on, and the next build of the
+   * index drops the leftover first.
+   */
+  @Test
+  public void testLeftoverKeptWhenDropGivesUp() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty(), Optional.of(false));
+    when(statement.execute("CREATE")).thenThrow(new SQLException("terminating connection due to administrator command", "57P01"));
+    when(statement.execute("DROP")).thenThrow(new SQLException("canceling statement due to lock timeout", "55P03"));
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.FAILED, outcome);
+    verify(dao).recordFailure("Customer", "Customer_1", DeferredIndexStatus.PENDING, "terminating connection due to administrator command");
+  }
+
+
+  /**
+   * The leftover of a build cancelled by another session is kept for the next build: the session that cancelled it, such
+   * as an upgrade, may be about to drop, rename or rebuild the index, and would fail if the index were gone.
+   */
+  @Test
+  public void testLeftoverOfCancelledBuildKept() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty(), Optional.of(false));
+    SQLException cancelled = new SQLException("canceling statement due to user request", "57014");
+    when(statement.execute("CREATE")).thenThrow(cancelled);
+    when(dialect.isIndexBuildCancelled(cancelled)).thenReturn(true);
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.FAILED, outcome);
+    verify(dao).recordFailure("Customer", "Customer_1", DeferredIndexStatus.PENDING, "canceling statement due to user request");
+    verify(statement, never()).execute("DROP");
+  }
+
+
+  /**
+   * When what the failed build left behind cannot be read, it is left to the next build; the failure is still recorded.
+   */
+  @Test
+  public void testFailureRecordedWhenLeftoverUnreadable() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1"))
+      .thenReturn(Optional.empty())
+      .thenThrow(new RuntimeSqlException(new SQLException("catalogue unreadable")));
+    when(statement.execute("CREATE")).thenThrow(new SQLException("terminating connection due to administrator command", "57P01"));
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.FAILED, outcome);
+    verify(dao).recordFailure("Customer", "Customer_1", DeferredIndexStatus.PENDING, "terminating connection due to administrator command");
+    verify(statement, never()).execute("DROP");
   }
 
 
@@ -478,6 +587,70 @@ public class TestDeferredIndexBuilder {
     order.verify(statement).execute("CREATE");
     order.verify(connection).setAutoCommit(false);
     order.verify(connection).close();
+  }
+
+
+  /**
+   * The build runs with the session settings the dialect gives deferred index work, with no lock timeout, and the
+   * previous settings are put back before the connection is returned.
+   */
+  @Test
+  public void testSessionSettingsAppliedAndRestored() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.deferredIndexBuildRequiresAutoCommit()).thenReturn(true);
+    when(connection.getAutoCommit()).thenReturn(false);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty());
+    when(dialect.applyDeferredIndexSessionSettings(connection, Duration.ZERO)).thenReturn(List.of("RESTORE"));
+
+    // when
+    builder.build("Customer", "Customer_1");
+
+    // then
+    InOrder order = inOrder(connection, dialect, statement);
+    order.verify(connection).setAutoCommit(true);
+    order.verify(dialect).applyDeferredIndexSessionSettings(connection, Duration.ZERO);
+    order.verify(statement).execute("CREATE");
+    order.verify(statement).execute("RESTORE");
+    order.verify(connection).setAutoCommit(false);
+    order.verify(connection).close();
+  }
+
+
+  /**
+   * Settings that cannot be put back, for example on a connection the build broke, do not hide the outcome; the
+   * connection is still closed.
+   */
+  @Test
+  public void testSessionRestoreFailureKeepsOutcome() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty());
+    when(dialect.applyDeferredIndexSessionSettings(connection, Duration.ZERO)).thenReturn(List.of("RESTORE"));
+    when(statement.execute("RESTORE")).thenThrow(new SQLException("Connection is closed"));
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.BUILT, outcome);
+    verify(connection).close();
+  }
+
+
+  /**
+   * Session settings that cannot be changed are an unexpected error; the connection is closed.
+   */
+  @Test
+  public void testSessionSettingsErrorPropagates() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.applyDeferredIndexSessionSettings(connection, Duration.ZERO)).thenThrow(new RuntimeSqlException(new SQLException("connection lost")));
+
+    // when / then
+    assertThrows(RuntimeSqlException.class, () -> builder.build("Customer", "Customer_1"));
+    verify(dao, never()).recordFailure(anyString(), anyString(), any(DeferredIndexStatus.class), anyString());
+    verify(connection).close();
   }
 
 

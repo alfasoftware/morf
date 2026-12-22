@@ -15,6 +15,7 @@
 
 package org.alfasoftware.morf.upgrade.deferredindexes;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
 
@@ -70,10 +71,11 @@ public class DeferredIndexRegistryReader {
   public OutstandingDeferredIndexes read(Schema physicalSchema, DataSource dataSource) {
     DeferredIndexSession session = new DeferredIndexSession();
     if (!physicalSchema.tableExists(DatabaseUpgradeTableContribution.DEFERRED_INDEXES_NAME)) {
-      return new OutstandingDeferredIndexes(physicalSchema, session);
+      return new OutstandingDeferredIndexes(physicalSchema, session, List.of());
     }
 
     Schema sourceSchema = physicalSchema;
+    List<DeferredIndex> present = new ArrayList<>();
     int absent = 0;
     for (DeferredIndex row : daoFactory.apply(dataSource).findAll()) {
       if (!sourceSchema.tableExists(row.getTableName())) {
@@ -81,8 +83,10 @@ public class DeferredIndexRegistryReader {
         continue;
       }
       Table table = sourceSchema.getTable(row.getTableName());
-      boolean present = table.indexes().stream().anyMatch(index -> index.getName().equalsIgnoreCase(row.getIndexName()));
-      if (!present) {
+      boolean physicallyPresent = table.indexes().stream().anyMatch(index -> index.getName().equalsIgnoreCase(row.getIndexName()));
+      if (physicallyPresent) {
+        present.add(row);
+      } else {
         if (!hasColumns(table, row.getColumnNames())) {
           log.warn("Ignoring outstanding deferred index " + row + ": its table does not have all its columns");
           continue;
@@ -90,13 +94,14 @@ public class DeferredIndexRegistryReader {
         sourceSchema = new AddIndex(table.getName(), row.toIndex()).apply(sourceSchema);
         absent++;
       }
-      session.prime(row, present);
+      session.prime(row, physicallyPresent);
     }
 
     if (!session.isEmpty()) {
-      log.info("Outstanding deferred indexes: " + absent + " not built yet, added to the source schema");
+      log.info("Deferred indexes outstanding as the upgrade starts: " + (absent + present.size()) + ", of which " + absent
+          + " not built yet (taken as present for the upgrade) and " + present.size() + " in the database (built, invalid or being built)");
     }
-    return new OutstandingDeferredIndexes(absent == 0 ? physicalSchema : withViews(sourceSchema, physicalSchema), session);
+    return new OutstandingDeferredIndexes(absent == 0 ? physicalSchema : withViews(sourceSchema, physicalSchema), session, present);
   }
 
 
