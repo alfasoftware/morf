@@ -44,8 +44,9 @@ import org.apache.commons.logging.LogFactory;
  * deleted; an invalid leftover of an earlier build is dropped and built again, unless another session is building it;
  * an absent index is built. A failed build is recorded at once, the index parked when retrying cannot help or the
  * attempts are used up, and then its leftover dropped on a connection of its own (a leftover unique index would still
- * reject duplicate rows on PostgreSQL, and the build's connection may be broken). The leftover of a build cancelled by
- * another session is kept instead, as that session, such as an upgrade, may be about to drop, rename or rebuild the
+ * reject duplicate rows on PostgreSQL, and the build's connection may be broken). A failure while a database session is
+ * still building the index, such as the build's own session after its connection was lost, is not counted: the index is
+ * busy until that build ends. The leftover of a build cancelled by another session is kept instead, as that session, such as an upgrade, may be about to drop, rename or rebuild the
  * index. A failure reported after the index became valid keeps the index. A name already taken means another build got there first only if the table has an
  * index of that name; otherwise it is an ordinary failure.</p>
  *
@@ -181,9 +182,10 @@ class DeferredIndexBuilder {
 
   /**
    * Handles a failed build: a name taken by an index on the table means another build got there first; an index that
-   * is valid after all, because the failure came after it was built, is kept; any other failure is recorded, the index
-   * parked if retrying cannot help or the attempts are used up, and then its leftover dropped, unless the build was
-   * cancelled by another session.
+   * is valid after all, because the failure came after it was built, is kept; an index a session is still building is
+   * busy, and the failure is not counted, so that a build that goes on without its connection is not parked; any other
+   * failure is recorded, the index parked if retrying cannot help or the attempts are used up, and then its leftover
+   * dropped, unless the build was cancelled by another session.
    */
   private DeferredIndexBuildOutcome failed(DeferredIndex row, Table table, Index index, SQLException failure) {
     String tableName = row.getTableName();
@@ -202,6 +204,12 @@ class DeferredIndexBuilder {
           + " longer outstanding: " + failure.getMessage());
       dao.delete(tableName, indexName);
       return DeferredIndexBuildOutcome.BUILT;
+    }
+    if (leftover == Leftover.STILL_BUILDING) {
+      log.warn("The build of deferred index [" + tableName + "." + indexName + "] failed, but a database session is still"
+          + " building the index, such as the build's own session after its connection was lost. The failure is not counted;"
+          + " the index is busy until that build ends: " + failure.getMessage());
+      return DeferredIndexBuildOutcome.BUSY;
     }
     DeferredIndexBuildOutcome outcome = recordFailure(row, failure);
     if (leftover == Leftover.INVALID) {

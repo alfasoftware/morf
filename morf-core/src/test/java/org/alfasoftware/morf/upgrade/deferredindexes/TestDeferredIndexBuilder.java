@@ -522,13 +522,14 @@ public class TestDeferredIndexBuilder {
 
 
   /**
-   * A leftover that its own build session is still building (a session orphaned by a lost connection) is not dropped:
-   * the drop would wait for it. The next build finds it busy or failed.
+   * A leftover that its own build session is still building (a session orphaned by a lost connection) is not dropped,
+   * as the drop would wait for it, and the failure is not counted: the index is busy, so even on its last attempt it is
+   * not parked while the build may still succeed.
    */
   @Test
-  public void testLeftoverStillBuildingNotDropped() throws SQLException {
+  public void testLeftoverStillBuildingIsBusy() throws SQLException {
     // given
-    givenRow(DeferredIndexStatus.PENDING, 0);
+    givenRow(DeferredIndexStatus.PENDING, 2);
     when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty(), Optional.of(false));
     when(dialect.isIndexBuildInProgress(connection, "Customer", "Customer_1")).thenReturn(Optional.of(true));
     when(statement.execute("CREATE")).thenThrow(new SQLException("An I/O error occurred while sending to the backend", "08006"));
@@ -537,9 +538,33 @@ public class TestDeferredIndexBuilder {
     DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
 
     // then
-    assertEquals(DeferredIndexBuildOutcome.FAILED, outcome);
+    assertEquals(DeferredIndexBuildOutcome.BUSY, outcome);
     verify(statement, never()).execute("DROP");
-    verify(dao).recordFailure("Customer", "Customer_1", DeferredIndexStatus.PENDING, "An I/O error occurred while sending to the backend");
+    verify(dao, never()).recordFailure(anyString(), anyString(), any(DeferredIndexStatus.class), anyString());
+    verify(dao, never()).delete(anyString(), anyString());
+  }
+
+
+  /**
+   * A failure that would park the index, reported while another session is building it (two builds creating the same
+   * index at once can fail with a duplicate key in the catalogue), leaves the index busy rather than parked.
+   */
+  @Test
+  public void testNonRetryableFailureWhileAnotherSessionBuildsIsBusy() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty(), Optional.of(false));
+    when(dialect.isIndexBuildInProgress(connection, "Customer", "Customer_1")).thenReturn(Optional.of(true));
+    SQLException duplicate = new SQLException("duplicate key value violates unique constraint \"pg_class_relname_nsp_index\"", "23505");
+    when(statement.execute("CREATE")).thenThrow(duplicate);
+    when(dialect.isNonRetryableIndexBuildFailure(duplicate)).thenReturn(true);
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.BUSY, outcome);
+    verify(dao, never()).recordFailure(anyString(), anyString(), any(DeferredIndexStatus.class), anyString());
   }
 
 

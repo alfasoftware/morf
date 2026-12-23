@@ -28,7 +28,7 @@ public enum DeferredIndexBuildOutcome {
   /** The index was already in the database, for example built by a run that stopped before recording it; it is no longer outstanding. */
   ALREADY_BUILT,
 
-  /** Another session is building the index; nothing was done or counted. */
+  /** A database session is building the index: another one, or this build's own after its connection was lost; no attempt was counted. */
   BUSY,
 
   /** The build failed and was counted; the index stays pending and is built again by a later run. */

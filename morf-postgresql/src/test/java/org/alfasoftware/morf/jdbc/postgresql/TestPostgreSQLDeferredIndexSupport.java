@@ -481,6 +481,63 @@ public class TestPostgreSQLDeferredIndexSupport {
 
 
   /**
+   * A change that fails after others succeeded puts those back before the error is thrown, as the caller gets nothing to
+   * restore them with: the connection must not go back to its pool with its statement timeout switched off.
+   */
+  @Test
+  public void testSessionSettingsPutBackWhenAChangeFails() throws SQLException {
+    // given
+    Statement sessionStatement = mock(Statement.class);
+    when(connection.createStatement()).thenReturn(sessionStatement);
+    when(sessionStatement.executeQuery(anyString())).thenReturn(resultSet);
+    when(resultSet.next()).thenReturn(true);
+    when(resultSet.getString(1)).thenReturn("5s");
+    when(resultSet.getString(2)).thenReturn("0");
+    when(resultSet.getString(3)).thenReturn("15min");
+    when(sessionStatement.execute("SET lock_timeout = 10000")).thenThrow(new SQLException("invalid value for parameter", "22023"));
+    PostgreSQLDialect dialect = new PostgreSQLDialect("testschema");
+
+    // when
+    assertThrows(RuntimeSqlException.class, () -> dialect.applyDeferredIndexSessionSettings(connection, Duration.ofSeconds(10)));
+
+    // then
+    InOrder order = inOrder(sessionStatement);
+    order.verify(sessionStatement).execute("SET statement_timeout = 0");
+    order.verify(sessionStatement).execute("SET lock_timeout = 10000");
+    order.verify(sessionStatement).execute("SET statement_timeout = '5s'");
+    verify(sessionStatement, never()).execute("SET lock_timeout = '0'");
+    verify(sessionStatement, never()).execute("SET transaction_timeout = 0");
+  }
+
+
+  /**
+   * A setting that cannot be put back after a failed change is added to the error, which is the one thrown.
+   */
+  @Test
+  public void testSessionSettingsPutBackFailureAddedToError() throws SQLException {
+    // given
+    Statement sessionStatement = mock(Statement.class);
+    when(connection.createStatement()).thenReturn(sessionStatement);
+    when(sessionStatement.executeQuery(anyString())).thenReturn(resultSet);
+    when(resultSet.next()).thenReturn(true);
+    when(resultSet.getString(1)).thenReturn("5s");
+    when(resultSet.getString(2)).thenReturn("0");
+    SQLException changeFailure = new SQLException("invalid value for parameter", "22023");
+    SQLException putBackFailure = new SQLException("connection lost", "08006");
+    when(sessionStatement.execute("SET lock_timeout = 10000")).thenThrow(changeFailure);
+    when(sessionStatement.execute("SET statement_timeout = '5s'")).thenThrow(putBackFailure);
+    PostgreSQLDialect dialect = new PostgreSQLDialect("testschema");
+
+    // when
+    RuntimeSqlException error = assertThrows(RuntimeSqlException.class, () -> dialect.applyDeferredIndexSessionSettings(connection, Duration.ofSeconds(10)));
+
+    // then
+    assertEquals(changeFailure, error.getCause());
+    assertEquals(List.of(putBackFailure), List.of(changeFailure.getSuppressed()));
+  }
+
+
+  /**
    * A build cancelled by another session, or chosen as a deadlock victim, is reported as cancelled.
    */
   @Test

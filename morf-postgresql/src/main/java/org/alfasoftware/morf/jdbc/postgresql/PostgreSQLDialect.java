@@ -1164,31 +1164,61 @@ class PostgreSQLDialect extends SqlDialect {
    * Sets {@code statement_timeout} to zero, {@code transaction_timeout} (PostgreSQL 17 and later) to zero, and
    * {@code lock_timeout} as given, for the session; they may be set for the database user, and would otherwise stop
    * long builds. Any user may change them for its own session. They are session settings, as concurrent builds cannot
-   * run in a transaction, so they are restored to what they were.
+   * run in a transaction, so they are restored to what they were. If a change fails, the settings already changed are
+   * put back before the failure is thrown.
    *
    * @see org.alfasoftware.morf.jdbc.SqlDialect#applyDeferredIndexSessionSettings(java.sql.Connection, java.time.Duration)
    */
   @Override
   public List<String> applyDeferredIndexSessionSettings(Connection connection, Duration lockTimeout) {
     try (Statement statement = connection.createStatement()) {
-      List<String> restore = new ArrayList<>();
+      String statementTimeout;
+      String previousLockTimeout;
       String transactionTimeout;
       try (ResultSet resultSet = statement.executeQuery("SELECT current_setting('statement_timeout'), current_setting('lock_timeout'),"
           + " current_setting('transaction_timeout', true)")) {
         resultSet.next();
-        restore.add("SET statement_timeout = " + makeStringLiteral(resultSet.getString(1)));
-        restore.add("SET lock_timeout = " + makeStringLiteral(resultSet.getString(2)));
+        statementTimeout = resultSet.getString(1);
+        previousLockTimeout = resultSet.getString(2);
         transactionTimeout = resultSet.getString(3);
       }
-      statement.execute("SET statement_timeout = 0");
-      statement.execute("SET lock_timeout = " + lockTimeout.toMillis());
-      if (transactionTimeout != null) {
-        statement.execute("SET transaction_timeout = 0");
-        restore.add("SET transaction_timeout = " + makeStringLiteral(transactionTimeout));
+      List<String> restore = new ArrayList<>();
+      try {
+        statement.execute("SET statement_timeout = 0");
+        restore.add("SET statement_timeout = " + makeStringLiteral(statementTimeout));
+        statement.execute("SET lock_timeout = " + lockTimeout.toMillis());
+        restore.add("SET lock_timeout = " + makeStringLiteral(previousLockTimeout));
+        if (transactionTimeout != null) {
+          statement.execute("SET transaction_timeout = 0");
+          restore.add("SET transaction_timeout = " + makeStringLiteral(transactionTimeout));
+        }
+      } catch (SQLException e) {
+        restoreSessionSettings(statement, restore, e);
+        throw e;
       }
       return restore;
     } catch (SQLException e) {
       throw new RuntimeSqlException("Error changing the session settings of a deferred index connection", e);
+    }
+  }
+
+
+  /**
+   * Puts back the settings changed before a later change failed, as the caller gets no statements to restore them with
+   * and the connection would otherwise go back to its pool with its timeouts switched off. A setting that cannot be put
+   * back is added to the failure.
+   *
+   * @param statement the statement of the session.
+   * @param restore the statements that restore the settings changed so far.
+   * @param failure the failure of the change, which is thrown afterwards.
+   */
+  private void restoreSessionSettings(Statement statement, List<String> restore, SQLException failure) {
+    for (String sql : restore) {
+      try {
+        statement.execute(sql);
+      } catch (SQLException e) {
+        failure.addSuppressed(e);
+      }
     }
   }
 
