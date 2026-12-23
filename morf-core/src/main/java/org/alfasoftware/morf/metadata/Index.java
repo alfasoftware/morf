@@ -43,6 +43,18 @@ public interface Index {
 
 
   /**
+   * Whether an upgrade step declared this index as deferred: built after the upgrade
+   * instead of during it. Only meaningful in upgrade step declarations; schema
+   * comparison ignores it.
+   *
+   * @return True if the index is deferred.
+   */
+  public default boolean isDeferred() {
+    return false;
+  }
+
+
+  /**
    * Helper for {@link Object#toString()} implementations.
    *
    * @return String representation of the index.
@@ -52,6 +64,7 @@ public interface Index {
         .append("Index-").append(getName())
         .append("-").append(isUnique() ? "unique" : "")
         .append("-").append(Joiner.on(',').join(columnNames()))
+        .append(isDeferred() ? "-deferred" : "")
         .toString();
   }
 }

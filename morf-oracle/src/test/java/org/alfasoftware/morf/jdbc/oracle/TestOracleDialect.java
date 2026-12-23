@@ -1045,6 +1045,44 @@ public class TestOracleDialect extends AbstractSqlDialectTest {
 
 
   /**
+   * @see org.alfasoftware.morf.jdbc.AbstractSqlDialectTest#expectedSupportsDeferredIndexCreation()
+   */
+  @Override
+  protected boolean expectedSupportsDeferredIndexCreation() {
+    return true;
+  }
+
+
+  /**
+   * @see org.alfasoftware.morf.jdbc.AbstractSqlDialectTest#expectedDeferredIndexDeploymentStatementsOnSingleColumn()
+   */
+  @Override
+  protected List<String> expectedDeferredIndexDeploymentStatementsOnSingleColumn() {
+    return Arrays.asList("CREATE INDEX TESTSCHEMA.indexName ON TESTSCHEMA.Test (id) ONLINE PARALLEL NOLOGGING",
+      "ALTER INDEX TESTSCHEMA.indexName NOPARALLEL LOGGING");
+  }
+
+
+  /**
+   * @see org.alfasoftware.morf.jdbc.AbstractSqlDialectTest#expectedDeferredIndexDropStatements()
+   */
+  @Override
+  protected List<String> expectedDeferredIndexDropStatements() {
+    return Arrays.asList("DROP INDEX TESTSCHEMA.indexName ONLINE");
+  }
+
+
+  /**
+   * @see org.alfasoftware.morf.jdbc.AbstractSqlDialectTest#expectedDeferredIndexDeploymentStatementsUnique()
+   */
+  @Override
+  protected List<String> expectedDeferredIndexDeploymentStatementsUnique() {
+    return Arrays.asList("CREATE UNIQUE INDEX TESTSCHEMA.indexName ON TESTSCHEMA.Test (id) ONLINE PARALLEL NOLOGGING",
+      "ALTER INDEX TESTSCHEMA.indexName NOPARALLEL LOGGING");
+  }
+
+
+  /**
    * @see org.alfasoftware.morf.jdbc.AbstractSqlDialectTest#expectedAlterColumnMakePrimaryStatements()
    */
   @Override

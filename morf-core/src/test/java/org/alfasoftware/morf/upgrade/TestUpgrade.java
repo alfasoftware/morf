@@ -18,6 +18,7 @@ package org.alfasoftware.morf.upgrade;
 
 import static org.alfasoftware.morf.metadata.SchemaUtils.column;
 import static org.alfasoftware.morf.metadata.SchemaUtils.idColumn;
+import static org.alfasoftware.morf.metadata.SchemaUtils.index;
 import static org.alfasoftware.morf.metadata.SchemaUtils.schema;
 import static org.alfasoftware.morf.metadata.SchemaUtils.table;
 import static org.alfasoftware.morf.metadata.SchemaUtils.versionColumn;
@@ -45,6 +46,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.sql.ResultSet;
@@ -80,6 +82,11 @@ import org.alfasoftware.morf.upgrade.MockConnectionResources.StubSchemaResource;
 import org.alfasoftware.morf.upgrade.SchemaAutoHealer.SchemaHealingResults;
 import org.alfasoftware.morf.upgrade.UpgradePath.UpgradePathFactory;
 import org.alfasoftware.morf.upgrade.db.DatabaseUpgradeTableContribution;
+import org.alfasoftware.morf.upgrade.deferredindexes.DeferredIndexFixtures;
+import org.alfasoftware.morf.upgrade.deferredindexes.DeferredIndexRegistryReader;
+import org.alfasoftware.morf.upgrade.deferredindexes.DeferredIndexSession;
+import org.alfasoftware.morf.upgrade.deferredindexes.DeferredIndexUpgradeGuard;
+import org.alfasoftware.morf.upgrade.deferredindexes.OutstandingDeferredIndexes;
 import org.alfasoftware.morf.upgrade.testupgrade.upgrade.v1_0_0.ChangeCar;
 import org.alfasoftware.morf.upgrade.testupgrade.upgrade.v1_0_0.ChangeDriver;
 import org.alfasoftware.morf.upgrade.testupgrade.upgrade.v1_0_0.CreateDeployedViews;
@@ -116,6 +123,9 @@ public class TestUpgrade {
 
   @Mock
   private GraphBasedUpgradeBuilderFactory graphBasedUpgradeScriptGeneratorFactory;
+
+  @Mock
+  private DeferredIndexUpgradeGuard deferredIndexUpgradeGuard;
 
   @Before
   public void setUp() {
@@ -964,6 +974,127 @@ public class TestUpgrade {
   @Test(expected = UpgradePathFinder.NoUpgradePathExistsException.class)
   public void testNoUpgradePath() throws SQLException {
     assertInProgressUpgrade(NONE, NONE, NONE);
+  }
+
+
+  /**
+   * An outstanding deferred index counts as present when the upgrade compares schemas, even with the feature switched
+   * off: a database that lacks only an outstanding index needs no upgrade. The registry is read from the data source the
+   * upgrade is given.
+   */
+  @Test
+  public void testOutstandingIndexAddedToSourceSchema() {
+    // given
+    ConnectionResources connection = connectionWithCustomerTable();
+    List<DataSource> dataSourcesUsed = new ArrayList<>();
+    Upgrade upgrade = upgradeWithRegistryReader(connection, new DeferredIndexFixtures().reader(dataSourcesUsed, new DeferredIndexFixtures().outstanding("Customer", "Customer_1", "surname")));
+
+    // when
+    UpgradePath path = upgrade.findPath(schema(upgradeAudit(), DatabaseUpgradeTableContribution.deferredIndexesTable(), customerWithDeferredIndex()), new ArrayList<>(), new HashSet<>(), connection.getDataSource());
+
+    // then
+    assertTrue("No steps to apply", path.getSteps().isEmpty());
+    assertEquals(List.of(connection.getDataSource()), dataSourcesUsed);
+  }
+
+
+  /**
+   * The graph-based upgrade gets the source schema with the outstanding index, and a session that knows it is not built.
+   */
+  @Test
+  public void testGraphBasedUpgradeGetsOutstandingIndexes() {
+    // given
+    ConnectionResources connection = connectionWithCustomerTable();
+    Upgrade upgrade = upgradeWithRegistryReader(connection, new DeferredIndexFixtures().reader(new ArrayList<>(), new DeferredIndexFixtures().outstanding("Customer", "Customer_1", "surname")));
+
+    // when
+    upgrade.findPath(schema(upgradeAudit(), DatabaseUpgradeTableContribution.deferredIndexesTable(), customerWithDeferredIndex()), new ArrayList<>(), new HashSet<>(), connection.getDataSource());
+
+    // then
+    ArgumentCaptor<Schema> sourceSchema = ArgumentCaptor.forClass(Schema.class);
+    ArgumentCaptor<DeferredIndexSession> session = ArgumentCaptor.forClass(DeferredIndexSession.class);
+    verify(graphBasedUpgradeScriptGeneratorFactory).create(sourceSchema.capture(), any(Schema.class), any(ConnectionResources.class), any(UpgradeConfigAndContext.class), any(SchemaChangeSequence.class), any(ViewChanges.class), session.capture());
+    assertEquals(1, sourceSchema.getValue().getTable("Customer").indexes().size());
+    assertTrue(session.getValue().isOutstandingAndAbsent("Customer", "Customer_1"));
+  }
+
+
+  /**
+   * The first statements of an upgrade with steps, after the path validation, cancel the running builds of outstanding
+   * deferred indexes on the tables the steps modify, as found from the data source the upgrade is given.
+   */
+  @Test
+  public void testDeferredIndexBuildsInTheWayCancelledFirst() throws SQLException {
+    // given
+    ResultSet noRows = mock(ResultSet.class);
+    ConnectionResources connection = new MockConnectionResources()
+        .withResultSet("SELECT upgradeUUID FROM UpgradeAudit", noRows)
+        .withResultSet("SELECT name, hash FROM DeployedViews", noRows)
+        .withDialect(new MockDialect())
+        .create();
+    when(connection.openSchemaResource(connection.getDataSource())).thenReturn(new StubSchemaResource(schema(ImmutableList.of(upgradeAudit(), originalCar()))));
+    DataSource upgradeDataSource = connection.getDataSource();
+    when(upgradeStatusTableService.getStatus(Optional.of(upgradeDataSource))).thenReturn(NONE);
+    when(deferredIndexUpgradeGuard.cancelStatements(any(OutstandingDeferredIndexes.class), any(SchemaChangeSequence.class), same(upgradeDataSource)))
+      .thenReturn(List.of("CANCEL"));
+    Upgrade upgrade = upgradeWithRegistryReader(connection, new DeferredIndexRegistryReader(connection));
+
+    // when
+    List<String> sql = upgrade.findPath(schema(upgradeAudit(), upgradedCar()), List.of(ChangeCar.class), new HashSet<>(), upgradeDataSource).getSql();
+
+    // then
+    assertEquals("INIT", sql.get(0));
+    assertEquals("CANCEL", sql.get(1));
+  }
+
+
+  /**
+   * An upgrade with no steps to apply changes no table, so it leaves running builds alone.
+   */
+  @Test
+  public void testNoDeferredIndexBuildsCancelledWithoutSteps() {
+    // given
+    ConnectionResources connection = connectionWithCustomerTable();
+    Upgrade upgrade = upgradeWithRegistryReader(connection, new DeferredIndexFixtures().reader(new ArrayList<>(), new DeferredIndexFixtures().outstanding("Customer", "Customer_1", "surname")));
+
+    // when
+    upgrade.findPath(schema(upgradeAudit(), DatabaseUpgradeTableContribution.deferredIndexesTable(), customerWithDeferredIndex()), new ArrayList<>(), new HashSet<>(), connection.getDataSource());
+
+    // then
+    verifyNoInteractions(deferredIndexUpgradeGuard);
+  }
+
+
+  /**
+   * @return connection resources whose database has UpgradeAudit, DeferredIndexes and a Customer table without indexes.
+   */
+  private ConnectionResources connectionWithCustomerTable() {
+    ConnectionResources connection = mock(ConnectionResources.class, RETURNS_DEEP_STUBS);
+    SchemaResource schemaResource = mock(SchemaResource.class);
+    when(connection.openSchemaResource(eq(connection.getDataSource()))).thenReturn(schemaResource);
+    when(schemaResource.tables()).thenReturn(Arrays.asList(upgradeAudit(), DatabaseUpgradeTableContribution.deferredIndexesTable(), table("Customer").columns(column("surname", DataType.STRING, 20))));
+    when(connection.sqlDialect().truncateTableStatements(any(Table.class))).thenReturn(Lists.newArrayList("1"));
+    when(connection.sqlDialect().dropStatements(any(Table.class))).thenReturn(Lists.newArrayList("2"));
+    when(connection.sqlDialect().getSchemaConsistencyStatements(any(SchemaResource.class))).thenReturn(Lists.newArrayList());
+    when(upgradeStatusTableService.getStatus(Optional.of(connection.getDataSource()))).thenReturn(NONE);
+    return connection;
+  }
+
+
+  /**
+   * @return the Customer table as the upgrade steps declare it, with a deferred index.
+   */
+  private Table customerWithDeferredIndex() {
+    return table("Customer").columns(column("surname", DataType.STRING, 20)).indexes(index("Customer_1").deferred().columns("surname"));
+  }
+
+
+  /**
+   * @return an upgrade over the connection that reads the registry with the given reader, with the mocked guard against
+   *     running deferred index builds.
+   */
+  private Upgrade upgradeWithRegistryReader(ConnectionResources connection, DeferredIndexRegistryReader reader) {
+    return new Upgrade(connection, upgradePathFactory(), upgradeStatusTableService, new ViewChangesDeploymentHelper(connection.sqlDialect()), viewDeploymentValidator, databaseUpgradePathValidationService, graphBasedUpgradeScriptGeneratorFactory, upgradeConfigAndContext, reader, deferredIndexUpgradeGuard);
   }
 
 

@@ -24,6 +24,8 @@ import static org.alfasoftware.morf.sql.element.Direction.ASCENDING;
 
 import java.math.BigDecimal;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -38,6 +40,7 @@ import java.util.stream.Collectors;
 
 import org.alfasoftware.morf.jdbc.DatabaseType;
 import org.alfasoftware.morf.jdbc.NamedParameterPreparedStatement;
+import org.alfasoftware.morf.jdbc.RuntimeSqlException;
 import org.alfasoftware.morf.jdbc.SqlDialect;
 import org.alfasoftware.morf.jdbc.SqlScriptExecutor;
 import org.alfasoftware.morf.metadata.AdditionalMetadata;
@@ -102,6 +105,21 @@ import com.google.common.collect.Lists;
 class OracleDialect extends SqlDialect {
 
   private static final Log log = LogFactory.getLog(OracleDialect.class);
+
+  /** ORA-01452: cannot CREATE UNIQUE INDEX; duplicate keys found. */
+  private static final int DUPLICATE_KEYS_FOUND = 1452;
+
+  /** ORA-00904: invalid identifier, such as a missing column. */
+  private static final int INVALID_IDENTIFIER = 904;
+
+  /** ORA-00955: name is already used by an existing object. */
+  private static final int NAME_ALREADY_USED = 955;
+
+  /** Index statuses of a usable index: VALID, or N/A for a partitioned index, whose partitions carry the status. */
+  private static final Set<String> VALID_INDEX_STATUSES = Set.of("VALID", "N/A");
+
+  /** Index status of an online build that has not finished, or was interrupted and is not cleaned up yet. */
+  private static final String INDEX_BUILD_IN_PROGRESS = "INPROGRS";
 
   /**
    * Database platforms may order nulls first or last. This null first.
@@ -947,6 +965,121 @@ class OracleDialect extends SqlDialect {
       .append(")");
 
     return Collections.singletonList(createIndexStatement.toString());
+  }
+
+
+  /**
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#supportsDeferredIndexCreation()
+   */
+  @Override
+  public boolean supportsDeferredIndexCreation() {
+    return true;
+  }
+
+
+  /**
+   * Builds the index ONLINE, so that writes to the table go on during the build, and like
+   * {@link #addIndexStatements(Table, Index)} in parallel without logging, then sets it back to NOPARALLEL LOGGING.
+   *
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#deferredIndexDeploymentStatements(org.alfasoftware.morf.metadata.Table, org.alfasoftware.morf.metadata.Index)
+   */
+  @Override
+  public Collection<String> deferredIndexDeploymentStatements(Table table, Index index) {
+    return ImmutableList.of(
+      Iterables.getOnlyElement(indexDeploymentStatements(table, index)) + " ONLINE PARALLEL NOLOGGING",
+      indexPostDeploymentStatements(index)
+    );
+  }
+
+
+  /**
+   * Drops the index ONLINE, so that writes to the table go on during the drop.
+   *
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#deferredIndexDropStatements(org.alfasoftware.morf.metadata.Table, org.alfasoftware.morf.metadata.Index)
+   */
+  @Override
+  public Collection<String> deferredIndexDropStatements(Table table, Index index) {
+    return ImmutableList.of(Iterables.getOnlyElement(indexDropStatements(table, index)) + " ONLINE");
+  }
+
+
+  /**
+   * An index is valid when its STATUS is VALID, or N/A for a partitioned index, whose partitions carry the status. An
+   * online build that has not finished, or was interrupted and is not cleaned up yet, shows as INPROGRS and is not valid.
+   *
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#isIndexValid(java.sql.Connection, java.lang.String, java.lang.String)
+   */
+  @Override
+  public Optional<Boolean> isIndexValid(Connection connection, String tableName, String indexName) {
+    return indexStatus(connection, tableName, indexName).map(status -> VALID_INDEX_STATUSES.contains(status));
+  }
+
+
+  /**
+   * An index whose STATUS is INPROGRS is being built online by another session, or its interrupted build is not cleaned
+   * up yet; either way it must be left alone until Oracle has finished with it.
+   *
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#isIndexBuildInProgress(java.sql.Connection, java.lang.String, java.lang.String)
+   */
+  @Override
+  public Optional<Boolean> isIndexBuildInProgress(Connection connection, String tableName, String indexName) {
+    return Optional.of(indexStatus(connection, tableName, indexName).map(INDEX_BUILD_IN_PROGRESS::equals).orElse(false));
+  }
+
+
+  /**
+   * Reads the STATUS of the index, from ALL_INDEXES for the configured schema, otherwise from USER_INDEXES.
+   *
+   * @return the status, or empty if the table has no index of that name.
+   */
+  private Optional<String> indexStatus(Connection connection, String tableName, String indexName) {
+    boolean inSchema = StringUtils.isNotBlank(getSchemaName());
+    String sql = inSchema
+        ? "SELECT STATUS FROM ALL_INDEXES WHERE OWNER = ? AND TABLE_NAME = ? AND INDEX_NAME = ?"
+        : "SELECT STATUS FROM USER_INDEXES WHERE TABLE_NAME = ? AND INDEX_NAME = ?";
+    try (PreparedStatement statement = connection.prepareStatement(sql)) {
+      int parameter = 1;
+      if (inSchema) {
+        statement.setString(parameter++, getSchemaName().toUpperCase());
+      }
+      statement.setString(parameter++, tableName.toUpperCase());
+      statement.setString(parameter, indexName.toUpperCase());
+      try (ResultSet resultSet = statement.executeQuery()) {
+        return resultSet.next() ? Optional.of(resultSet.getString(1)) : Optional.empty();
+      }
+    } catch (SQLException e) {
+      throw new RuntimeSqlException("Error reading the status of index [" + indexName + "] on table [" + tableName + "]", e);
+    }
+  }
+
+
+  /**
+   * Duplicate keys for a unique index (ORA-01452) and a missing column (ORA-00904) cannot be fixed by retrying. A
+   * parallel build can report them inside ORA-12801, so the message is checked as well as the error code.
+   *
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#isNonRetryableIndexBuildFailure(java.sql.SQLException)
+   */
+  @Override
+  public boolean isNonRetryableIndexBuildFailure(SQLException failure) {
+    return isOracleError(failure, DUPLICATE_KEYS_FOUND) || isOracleError(failure, INVALID_IDENTIFIER);
+  }
+
+
+  /**
+   * @see org.alfasoftware.morf.jdbc.SqlDialect#isIndexAlreadyExistsFailure(java.sql.SQLException)
+   */
+  @Override
+  public boolean isIndexAlreadyExistsFailure(SQLException failure) {
+    return isOracleError(failure, NAME_ALREADY_USED);
+  }
+
+
+  /**
+   * @return true if the failure is the Oracle error, or reports it in its message.
+   */
+  private boolean isOracleError(SQLException failure, int errorCode) {
+    return failure.getErrorCode() == errorCode
+        || failure.getMessage() != null && failure.getMessage().contains(String.format("ORA-%05d", errorCode));
   }
 
 

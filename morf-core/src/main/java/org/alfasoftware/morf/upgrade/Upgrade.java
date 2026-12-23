@@ -50,6 +50,10 @@ import org.alfasoftware.morf.upgrade.UpgradePath.UpgradePathFactory;
 import org.alfasoftware.morf.upgrade.UpgradePath.UpgradePathFactoryImpl;
 import org.alfasoftware.morf.upgrade.UpgradePathFinder.NoUpgradePathExistsException;
 import org.alfasoftware.morf.upgrade.db.DatabaseUpgradeTableContribution;
+import org.alfasoftware.morf.upgrade.deferredindexes.DeferredIndexRegistryReader;
+import org.alfasoftware.morf.upgrade.deferredindexes.DeferredIndexSession;
+import org.alfasoftware.morf.upgrade.deferredindexes.DeferredIndexUpgradeGuard;
+import org.alfasoftware.morf.upgrade.deferredindexes.OutstandingDeferredIndexes;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 
@@ -77,8 +81,14 @@ public class Upgrade {
   private final DatabaseUpgradePathValidationService databaseUpgradePathValidationService;
   private final GraphBasedUpgradeBuilderFactory graphBasedUpgradeBuilderFactory;
   private final UpgradeConfigAndContext upgradeConfigAndContext;
+  private final DeferredIndexRegistryReader deferredIndexRegistryReader;
+  private final DeferredIndexUpgradeGuard deferredIndexUpgradeGuard;
 
 
+  /**
+   * Creates an upgrade of the schema the connection resources point at. Its outstanding deferred indexes are read with
+   * these connection resources.
+   */
   public Upgrade(
       ConnectionResources connectionResources,
       UpgradePathFactory upgradePathFactory,
@@ -88,6 +98,29 @@ public class Upgrade {
       DatabaseUpgradePathValidationService databaseUpgradePathValidationService,
       GraphBasedUpgradeBuilderFactory graphBasedUpgradeBuilderFactory,
       UpgradeConfigAndContext upgradeConfigAndContext) {
+    this(connectionResources, upgradePathFactory, upgradeStatusTableService, viewChangesDeploymentHelper, viewDeploymentValidator,
+      databaseUpgradePathValidationService, graphBasedUpgradeBuilderFactory, upgradeConfigAndContext,
+      new DeferredIndexRegistryReader(connectionResources), new DeferredIndexUpgradeGuard(connectionResources));
+  }
+
+
+  /**
+   * Constructor with the reader of the outstanding deferred indexes and the guard against their running builds.
+   *
+   * @param deferredIndexRegistryReader reads the outstanding deferred indexes of the schema being upgraded.
+   * @param deferredIndexUpgradeGuard cancels running builds of outstanding indexes on the tables the upgrade modifies.
+   */
+  Upgrade(
+      ConnectionResources connectionResources,
+      UpgradePathFactory upgradePathFactory,
+      UpgradeStatusTableService upgradeStatusTableService,
+      ViewChangesDeploymentHelper viewChangesDeploymentHelper,
+      ViewDeploymentValidator viewDeploymentValidator,
+      DatabaseUpgradePathValidationService databaseUpgradePathValidationService,
+      GraphBasedUpgradeBuilderFactory graphBasedUpgradeBuilderFactory,
+      UpgradeConfigAndContext upgradeConfigAndContext,
+      DeferredIndexRegistryReader deferredIndexRegistryReader,
+      DeferredIndexUpgradeGuard deferredIndexUpgradeGuard) {
     super();
     this.connectionResources = connectionResources;
     this.upgradePathFactory = upgradePathFactory;
@@ -97,6 +130,8 @@ public class Upgrade {
     this.databaseUpgradePathValidationService = databaseUpgradePathValidationService;
     this.graphBasedUpgradeBuilderFactory = graphBasedUpgradeBuilderFactory;
     this.upgradeConfigAndContext = upgradeConfigAndContext;
+    this.deferredIndexRegistryReader = deferredIndexRegistryReader;
+    this.deferredIndexUpgradeGuard = deferredIndexUpgradeGuard;
   }
 
 
@@ -231,6 +266,10 @@ public class Upgrade {
       }
     }
 
+    // Outstanding deferred indexes are part of the schema earlier upgrades declared, even before they are built
+    OutstandingDeferredIndexes outstandingDeferredIndexes = deferredIndexRegistryReader.read(sourceSchema, dataSource);
+    sourceSchema = outstandingDeferredIndexes.getSourceSchema();
+
     // -- Get the current UUIDs and deployed views...
     log.info("Examining current views");    //
     ExistingViewStateLoader existingViewState = new ExistingViewStateLoader(dialect, new ExistingViewHashLoader(dataSource, dialect), viewDeploymentValidator);
@@ -270,17 +309,27 @@ public class Upgrade {
 
     // -- Only run the upgrader if there are any steps to apply...
     //
+    List<String> deferredIndexBuildCancelStatements = new ArrayList<>();
     if (!schemaChangeSequence.getUpgradeSteps().isEmpty()) {
+      // Running builds of outstanding indexes would hold up the steps' DDL on their tables
+      deferredIndexBuildCancelStatements.addAll(deferredIndexUpgradeGuard.cancelStatements(outstandingDeferredIndexes, schemaChangeSequence, dataSource));
+
       // Run the upgrader over all the ElementarySchemaChanges in the upgrade steps
+      DeferredIndexSession deferredIndexSession = outstandingDeferredIndexes.newSession();
       InlineTableUpgrader upgrader = new InlineTableUpgrader(sourceSchema, upgradeConfigAndContext, dialect, new SqlStatementWriter() {
         @Override
         public void writeSql(Collection<String> sql) {
           upgradeStatements.addAll(sql);
         }
-      }, SqlDialect.IdTable.withPrefix(dialect, "temp_id_"));
+      }, SqlDialect.IdTable.withPrefix(dialect, "temp_id_"), deferredIndexSession);
       upgrader.preUpgrade();
       schemaChangeSequence.applyTo(upgrader);
       upgrader.postUpgrade();
+      if (!deferredIndexSession.isEmpty()) {
+        List<String> outstanding = deferredIndexSession.getOutstandingIndexNames();
+        log.info("Deferred indexes outstanding after this upgrade, to be built after it: " + outstanding.size() + " "
+            + (outstanding.size() <= 20 ? outstanding : outstanding.subList(0, 20) + " and " + (outstanding.size() - 20) + " more"));
+      }
     }
 
     // -- Upgrade path...
@@ -309,11 +358,12 @@ public class Upgrade {
         connectionResources,
         upgradeConfigAndContext,
         schemaChangeSequence,
-        viewChanges);
+        viewChanges,
+        outstandingDeferredIndexes.newSession());
     }
 
     // Build the actual upgrade path
-    return buildUpgradePath(connectionResources, sourceSchema, targetSchema, upgradeStatements, schemaConsistencyStatements, schemaAutoHealingStatements, viewChanges, upgradesToApply, graphBasedUpgradeBuilder, upgradeAuditCount);
+    return buildUpgradePath(connectionResources, sourceSchema, targetSchema, upgradeStatements, deferredIndexBuildCancelStatements, schemaConsistencyStatements, schemaAutoHealingStatements, viewChanges, upgradesToApply, graphBasedUpgradeBuilder, upgradeAuditCount);
   }
 
 
@@ -324,6 +374,7 @@ public class Upgrade {
    * @param sourceSchema Source schema.
    * @param targetSchema Target schema.
    * @param upgradeStatements Upgrade statements identified.
+   * @param deferredIndexBuildCancelStatements Statements that cancel builds of deferred indexes in the upgrade's way.
    * @param viewChanges Changes needed to the views.
    * @param upgradesToApply Upgrade steps identified.
    * @param graphBasedUpgradeBuilder Builder for the Graph Based Upgrade
@@ -332,13 +383,14 @@ public class Upgrade {
    */
   private UpgradePath buildUpgradePath(
       ConnectionResources connectionResources, Schema sourceSchema, Schema targetSchema,
-      List<String> upgradeStatements, List<String> schemaConsistencyStatements, List<String> schemaAutoHealingStatements, ViewChanges viewChanges,
+      List<String> upgradeStatements, List<String> deferredIndexBuildCancelStatements, List<String> schemaConsistencyStatements, List<String> schemaAutoHealingStatements, ViewChanges viewChanges,
       List<UpgradeStep> upgradesToApply,
       GraphBasedUpgradeBuilder graphBasedUpgradeBuilder,
       long upgradeAuditCount) {
 
     List<String> initialisationSql = Lists.newArrayList();
     initialisationSql.addAll(databaseUpgradePathValidationService.getPathValidationSql(upgradeAuditCount));
+    initialisationSql.addAll(deferredIndexBuildCancelStatements);
     initialisationSql.addAll(schemaConsistencyStatements);
     initialisationSql.addAll(schemaAutoHealingStatements);
 

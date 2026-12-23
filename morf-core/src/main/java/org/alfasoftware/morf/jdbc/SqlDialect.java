@@ -27,6 +27,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -4488,6 +4489,173 @@ public abstract class SqlDialect {
    */
   public boolean usesNVARCHARforStrings() {
     return false;
+  }
+
+
+  /**
+   * Indicates whether indexes declared deferred by upgrade steps can be recorded as outstanding
+   * and built after the upgrade. Where this is false, deferred indexes are built during the upgrade.
+   *
+   * @return true if deferred index creation is supported.
+   */
+  public boolean supportsDeferredIndexCreation() {
+    return false;
+  }
+
+
+  /**
+   * Generates the SQL that builds a deferred index on an existing table after an upgrade, while the application runs.
+   * Dialects that support deferred index creation build it without blocking writes to the table where they can.
+   *
+   * @param table The existing table.
+   * @param index The deferred index.
+   * @return The SQL statements; by default those of {@link #addIndexStatements(Table, Index)}.
+   */
+  public Collection<String> deferredIndexDeploymentStatements(Table table, Index index) {
+    return addIndexStatements(table, index);
+  }
+
+
+  /**
+   * Generates the SQL that drops what a failed deferred index build left behind, while the application runs.
+   *
+   * @param table The table.
+   * @param index The index.
+   * @return The SQL statements; by default those of {@link #indexDropStatements(Table, Index)}.
+   */
+  public Collection<String> deferredIndexDropStatements(Table table, Index index) {
+    return indexDropStatements(table, index);
+  }
+
+
+  /**
+   * Indicates whether the statements of {@link #deferredIndexDeploymentStatements(Table, Index)} and
+   * {@link #deferredIndexDropStatements(Table, Index)} must run on a connection in autocommit mode, because they cannot
+   * run inside a transaction.
+   *
+   * @return true if the build needs an autocommit connection; false by default.
+   */
+  public boolean deferredIndexBuildRequiresAutoCommit() {
+    return false;
+  }
+
+
+  /**
+   * Reads whether an index on a table is in the database, and whether it is usable.
+   *
+   * @param connection The connection to read the catalogue with.
+   * @param tableName The table.
+   * @param indexName The index.
+   * @return empty if the index is not on the table (or the dialect cannot tell, which is the default); true if it is
+   *     usable; false if it is in the catalogue but not usable, for example left behind by a failed build.
+   */
+  public Optional<Boolean> isIndexValid(@SuppressWarnings("unused") Connection connection,
+                                        @SuppressWarnings("unused") String tableName,
+                                        @SuppressWarnings("unused") String indexName) {
+    return Optional.empty();
+  }
+
+
+  /**
+   * Reads whether another session is building an index on a table right now.
+   *
+   * @param connection The connection to read the catalogue with.
+   * @param tableName The table.
+   * @param indexName The index.
+   * @return whether a build is running, or empty if the dialect cannot tell, which is the default.
+   */
+  public Optional<Boolean> isIndexBuildInProgress(@SuppressWarnings("unused") Connection connection,
+                                                  @SuppressWarnings("unused") String tableName,
+                                                  @SuppressWarnings("unused") String indexName) {
+    return Optional.empty();
+  }
+
+
+  /**
+   * Indicates whether a failed index build cannot succeed by retrying, for example because a unique index has duplicate
+   * keys or a column is missing.
+   *
+   * @param failure The failure of the build.
+   * @return true if retrying cannot help; false by default.
+   */
+  public boolean isNonRetryableIndexBuildFailure(@SuppressWarnings("unused") SQLException failure) {
+    return false;
+  }
+
+
+  /**
+   * Indicates whether an index build failed because an index of that name already exists, for example because another
+   * build of it started in the meantime.
+   *
+   * @param failure The failure of the build.
+   * @return true if the index name is already in use; false by default.
+   */
+  public boolean isIndexAlreadyExistsFailure(@SuppressWarnings("unused") SQLException failure) {
+    return false;
+  }
+
+
+  /**
+   * Indicates whether an index build failed because another session cancelled it, or because the database chose it as
+   * the victim of a deadlock, as when an upgrade cancels the builds in its way. What such a build left behind is kept
+   * for the next build to drop, as the session that cancelled it may be about to change the index.
+   *
+   * @param failure The failure of the build.
+   * @return true if the build was cancelled; false by default.
+   */
+  public boolean isIndexBuildCancelled(@SuppressWarnings("unused") SQLException failure) {
+    return false;
+  }
+
+
+  /**
+   * Reads how far a build of an index on a table has got, if any session is building it right now.
+   *
+   * @param connection The connection to read the catalogue with.
+   * @param tableName The table.
+   * @param indexName The index.
+   * @return the progress of the running build, or empty if none is running or the dialect cannot tell. By default only
+   *     what {@link #isIndexBuildInProgress(Connection, String, String)} tells: that a build is running, as
+   *     {@link IndexBuildProgress#IN_PROGRESS}, which the current user cannot cancel.
+   */
+  public Optional<IndexBuildProgress> indexBuildProgress(Connection connection, String tableName, String indexName) {
+    return isIndexBuildInProgress(connection, tableName, indexName)
+        .filter(Boolean::booleanValue)
+        .map(inProgress -> new IndexBuildProgress(IndexBuildProgress.IN_PROGRESS, null, null, 0, 0, List.of(), false));
+  }
+
+
+  /**
+   * Generates the SQL that cancels whatever session is building an index on a table, so that an upgrade that changes
+   * the table does not wait for the build. The statements do nothing when no build is running.
+   *
+   * @param tableName The table.
+   * @param indexName The index.
+   * @return The SQL statements, or empty if the dialect cannot cancel builds, which is the default.
+   */
+  public Collection<String> deferredIndexBuildCancelStatements(@SuppressWarnings("unused") String tableName,
+                                                               @SuppressWarnings("unused") String indexName) {
+    return List.of();
+  }
+
+
+  /**
+   * Changes the session of a connection for deferred index work, so that the timeouts its database user has by default
+   * do not apply: a deferred index build takes as long as it needs. The longest wait for a lock is set as given, so
+   * that dropping what a failed build left behind can give up rather than wait for long transactions.
+   *
+   * <p>Adopters that put a connection pooler in transaction mode (such as PgBouncer) between the application and the
+   * database must give deferred index work a connection of its own session, as session settings would otherwise reach
+   * other clients.</p>
+   *
+   * @param connection The connection, in the mode {@link #deferredIndexBuildRequiresAutoCommit()} asks for.
+   * @param lockTimeout The longest a statement may wait for a lock; zero for no limit.
+   * @return The statements that restore the previous settings of the session; empty, with the session unchanged, by
+   *     default.
+   */
+  public List<String> applyDeferredIndexSessionSettings(@SuppressWarnings("unused") Connection connection,
+                                                        @SuppressWarnings("unused") Duration lockTimeout) {
+    return List.of();
   }
 
 

@@ -416,6 +416,40 @@ public class TestSchemaHomology {
 
 
   /**
+   * The deferred flag says when an index is built, not what it is, so matching indexes ignores it.
+   */
+  @Test
+  public void testIndexesMatchIgnoringDeferredFlag() {
+    // given
+    Index immediate = index("ABC").columns("a");
+    Index deferred = index("ABC").deferred().columns("a");
+
+    // when
+    boolean match = schemaHomology.indexesMatch(immediate, deferred);
+
+    // then
+    assertTrue(match);
+  }
+
+
+  /**
+   * Matching tables ignores the deferred flag of their indexes.
+   */
+  @Test
+  public void testTablesMatchIgnoringDeferredFlag() {
+    // given
+    Table immediate = table("T").columns(column("a", DataType.STRING, 10)).indexes(index("T_1").unique().columns("a"));
+    Table deferred = table("T").columns(column("a", DataType.STRING, 10)).indexes(index("T_1").unique().deferred().columns("a"));
+
+    // when
+    boolean match = schemaHomology.tablesMatch(immediate, deferred);
+
+    // then
+    assertTrue(match);
+  }
+
+
+  /**
    * Check that the default value on a column is considered as part of the comparison
    */
   @Test

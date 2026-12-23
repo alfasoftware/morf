@@ -59,6 +59,14 @@ public class IndexNameDecorator implements Index {
   }
 
   /**
+   * @see org.alfasoftware.morf.metadata.Index#isDeferred()
+   */
+  @Override
+  public boolean isDeferred() {
+    return index.isDeferred();
+  }
+
+  /**
    * @see org.alfasoftware.morf.metadata.Index#getName()
    */
   @Override

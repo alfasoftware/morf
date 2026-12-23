@@ -227,6 +227,7 @@ public class SchemaChangeSequence {
 
     private final SchemaChangeVisitor visitor;
     private final SchemaAndDataChangeVisitor schemaAndDataChangeVisitor;
+    private final DeferredIndexRegistrationPolicy deferredIndexPolicy;
 
     /**
      * @param visitor The visitor to pass the changes to.
@@ -235,6 +236,7 @@ public class SchemaChangeSequence {
       super();
       this.visitor = visitor;
       this.schemaAndDataChangeVisitor = schemaAndDataChangeVisitor;
+      this.deferredIndexPolicy = new DeferredIndexRegistrationPolicy(upgradeConfigAndContext);
     }
 
 
@@ -361,7 +363,7 @@ public class SchemaChangeSequence {
      */
     @Override
     public void addIndex(String tableName, Index index) {
-      AddIndex addIndex = new AddIndex(tableName, index);
+      AddIndex addIndex = new AddIndex(tableName, deferredIndexPolicy.resolve(index));
       visitor.visit(addIndex);
       schemaAndDataChangeVisitor.visit(addIndex);
     }
@@ -383,7 +385,7 @@ public class SchemaChangeSequence {
      */
     @Override
     public void changeIndex(String tableName, Index fromIndex, Index toIndex) {
-      ChangeIndex changeIndex = new ChangeIndex(tableName, fromIndex, toIndex);
+      ChangeIndex changeIndex = new ChangeIndex(tableName, fromIndex, deferredIndexPolicy.resolve(toIndex));
       visitor.visit(changeIndex);
       schemaAndDataChangeVisitor.visit(changeIndex);
     }

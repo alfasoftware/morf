@@ -4474,6 +4474,86 @@ public abstract class AbstractSqlDialectTest {
 
 
   /**
+   * Tests whether the dialect supports deferred index creation.
+   */
+  @Test
+  public void testSupportsDeferredIndexCreation() {
+    // when
+    boolean supported = testDialect.supportsDeferredIndexCreation();
+
+    // then
+    assertEquals("supportsDeferredIndexCreation", expectedSupportsDeferredIndexCreation(), supported);
+  }
+
+
+  /**
+   * Tests building a deferred index over a single column after an upgrade.
+   */
+  @SuppressWarnings("unchecked")
+  @Test
+  public void testDeferredIndexDeploymentStatementsOnSingleColumn() {
+    // given
+    Table table = metadata.getTable(TEST_TABLE);
+    Index index = index("indexName").columns(table.columns().get(0).getName());
+
+    // when
+    Collection<String> statements = testDialect.deferredIndexDeploymentStatements(table, index);
+
+    // then
+    compareStatements(expectedDeferredIndexDeploymentStatementsOnSingleColumn(), statements);
+  }
+
+
+  /**
+   * Tests building a deferred unique index after an upgrade.
+   */
+  @SuppressWarnings("unchecked")
+  @Test
+  public void testDeferredIndexDeploymentStatementsUnique() {
+    // given
+    Table table = metadata.getTable(TEST_TABLE);
+    Index index = index("indexName").unique().columns(table.columns().get(0).getName());
+
+    // when
+    Collection<String> statements = testDialect.deferredIndexDeploymentStatements(table, index);
+
+    // then
+    compareStatements(expectedDeferredIndexDeploymentStatementsUnique(), statements);
+  }
+
+
+  /**
+   * Tests dropping what a failed deferred index build left behind.
+   */
+  @SuppressWarnings("unchecked")
+  @Test
+  public void testDeferredIndexDropStatements() {
+    // given
+    Table table = metadata.getTable(TEST_TABLE);
+    Index index = index("indexName").unique().columns(table.columns().get(0).getName());
+
+    // when
+    Collection<String> statements = testDialect.deferredIndexDropStatements(table, index);
+
+    // then
+    compareStatements(expectedDeferredIndexDropStatements(), statements);
+  }
+
+
+  /**
+   * Tests whether building a deferred index needs an autocommit connection.
+   */
+  @Test
+  public void testDeferredIndexBuildRequiresAutoCommit() {
+    // when
+    boolean requiresAutoCommit = testDialect.deferredIndexBuildRequiresAutoCommit();
+
+    // then
+    assertEquals("deferredIndexBuildRequiresAutoCommit", expectedDeferredIndexBuildRequiresAutoCommit(), requiresAutoCommit);
+  }
+
+
+  /**
    * Tests that the syntax is correct for renaming a table.
    */
   @SuppressWarnings("unchecked")
@@ -5087,6 +5167,49 @@ public abstract class AbstractSqlDialectTest {
    * @return Expected SQL for {@link #testIndexDropStatements()}
    */
   protected abstract List<String> expectedIndexDropStatements();
+
+
+  /**
+   * @return Expected value of {@link SqlDialect#supportsDeferredIndexCreation()}; false unless the dialect supports it.
+   */
+  protected boolean expectedSupportsDeferredIndexCreation() {
+    return false;
+  }
+
+
+  /**
+   * @return Expected SQL for {@link #testDeferredIndexDeploymentStatementsOnSingleColumn()}; by default the same as
+   *     adding the index during an upgrade.
+   */
+  protected List<String> expectedDeferredIndexDeploymentStatementsOnSingleColumn() {
+    return expectedAddIndexStatementsOnSingleColumn();
+  }
+
+
+  /**
+   * @return Expected SQL for {@link #testDeferredIndexDeploymentStatementsUnique()}; by default the same as adding the
+   *     index during an upgrade.
+   */
+  protected List<String> expectedDeferredIndexDeploymentStatementsUnique() {
+    return expectedAddIndexStatementsUnique();
+  }
+
+
+  /**
+   * @return Expected SQL for {@link #testDeferredIndexDropStatements()}; by default the same as dropping the index during
+   *     an upgrade.
+   */
+  protected List<String> expectedDeferredIndexDropStatements() {
+    return expectedIndexDropStatements();
+  }
+
+
+  /**
+   * @return Expected value of {@link SqlDialect#deferredIndexBuildRequiresAutoCommit()}; false by default.
+   */
+  protected boolean expectedDeferredIndexBuildRequiresAutoCommit() {
+    return false;
+  }
 
 
   /**

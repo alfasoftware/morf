@@ -15,6 +15,7 @@ import org.alfasoftware.morf.metadata.Schema;
 import org.alfasoftware.morf.metadata.Table;
 import org.alfasoftware.morf.upgrade.GraphBasedUpgradeSchemaChangeVisitor.GraphBasedUpgradeSchemaChangeVisitorFactory;
 import org.alfasoftware.morf.upgrade.GraphBasedUpgradeScriptGenerator.GraphBasedUpgradeScriptGeneratorFactory;
+import org.alfasoftware.morf.upgrade.deferredindexes.DeferredIndexSession;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 
@@ -43,6 +44,7 @@ public class GraphBasedUpgradeBuilder {
   private final Set<String> exclusiveExecutionSteps;
   private final SchemaChangeSequence schemaChangeSequence;
   private final ViewChanges viewChanges;
+  private final DeferredIndexSession deferredIndexSession;
 
   /**
    * Default constructor
@@ -74,6 +76,38 @@ public class GraphBasedUpgradeBuilder {
       UpgradeConfigAndContext upgradeConfigAndContext,
       SchemaChangeSequence schemaChangeSequence,
       ViewChanges viewChanges) {
+    this(visitorFactory, scriptGeneratorFactory, drawIOGraphPrinter, sourceSchema, targetSchema, connectionResources,
+      upgradeConfigAndContext, schemaChangeSequence, viewChanges, new DeferredIndexSession());
+  }
+
+
+  /**
+   * Constructor for an upgrade with outstanding deferred indexes.
+   *
+   * @param visitorFactory          factory of {@link GraphBasedUpgradeSchemaChangeVisitor} instances
+   * @param scriptGeneratorFactory  factory of {@link GraphBasedUpgradeScriptGenerator} used to create pre- and post-
+   *                                  upgrade statements
+   * @param drawIOGraphPrinter      prints graph in a draw.io friendly format
+   * @param sourceSchema            source schema
+   * @param targetSchema            target schema
+   * @param connectionResources     connection resources to be used
+   * @param upgradeConfigAndContext the upgrade config
+   * @param schemaChangeSequence    to be used to build a {@link GraphBasedUpgrade}
+   * @param viewChanges             view changes which need to be made to match the target schema
+   * @param deferredIndexSession    the outstanding deferred indexes at the start of the upgrade; each graph built walks
+   *                                  the upgrade with its own copy
+   */
+  GraphBasedUpgradeBuilder(
+      GraphBasedUpgradeSchemaChangeVisitorFactory visitorFactory,
+      GraphBasedUpgradeScriptGeneratorFactory scriptGeneratorFactory,
+      DrawIOGraphPrinter drawIOGraphPrinter,
+      Schema sourceSchema,
+      Schema targetSchema,
+      ConnectionResources connectionResources,
+      UpgradeConfigAndContext upgradeConfigAndContext,
+      SchemaChangeSequence schemaChangeSequence,
+      ViewChanges viewChanges,
+      DeferredIndexSession deferredIndexSession) {
     this.visitorFactory = visitorFactory;
     this.scriptGeneratorFactory = scriptGeneratorFactory;
     this.drawIOGraphPrinter = drawIOGraphPrinter;
@@ -84,6 +118,7 @@ public class GraphBasedUpgradeBuilder {
     this.exclusiveExecutionSteps = upgradeConfigAndContext.getExclusiveExecutionSteps();
     this.schemaChangeSequence = schemaChangeSequence;
     this.viewChanges = viewChanges;
+    this.deferredIndexSession = deferredIndexSession;
   }
 
 
@@ -105,6 +140,7 @@ public class GraphBasedUpgradeBuilder {
       upgradeConfigAndContext,
       connectionResources.sqlDialect(),
       idTable,
+      deferredIndexSession.copy(),
       nodes.stream().collect(Collectors.toMap(GraphBasedUpgradeNode::getName, Function.identity())));
 
     GraphBasedUpgradeScriptGenerator scriptGenerator = scriptGeneratorFactory.create(sourceSchema, targetSchema, connectionResources, idTable, viewChanges, initialisationSql);
@@ -452,6 +488,30 @@ public class GraphBasedUpgradeBuilder {
         UpgradeConfigAndContext upgradeConfigAndContext,
         SchemaChangeSequence schemaChangeSequence,
         ViewChanges viewChanges) {
+      return create(sourceSchema, targetSchema, connectionResources, upgradeConfigAndContext, schemaChangeSequence, viewChanges, new DeferredIndexSession());
+    }
+
+
+    /**
+     * Creates new {@link GraphBasedUpgradeBuilder} for an upgrade with outstanding deferred indexes.
+     *
+     * @param sourceSchema            source schema
+     * @param targetSchema            target schema
+     * @param connectionResources     connection resources to be used
+     * @param upgradeConfigAndContext upgrade config and context
+     * @param schemaChangeSequence    to be used to build a {@link GraphBasedUpgrade}
+     * @param viewChanges             view changes which need to be made to match the target schema
+     * @param deferredIndexSession    the outstanding deferred indexes at the start of the upgrade
+     * @return new {@link GraphBasedUpgradeBuilder} instance
+     */
+    GraphBasedUpgradeBuilder create(
+        Schema sourceSchema,
+        Schema targetSchema,
+        ConnectionResources connectionResources,
+        UpgradeConfigAndContext upgradeConfigAndContext,
+        SchemaChangeSequence schemaChangeSequence,
+        ViewChanges viewChanges,
+        DeferredIndexSession deferredIndexSession) {
       return new GraphBasedUpgradeBuilder(
         visitorFactory,
         scriptGeneratorFactory,
@@ -461,7 +521,8 @@ public class GraphBasedUpgradeBuilder {
         connectionResources,
         upgradeConfigAndContext,
         schemaChangeSequence,
-        viewChanges);
+        viewChanges,
+        deferredIndexSession);
     }
   }
 }
