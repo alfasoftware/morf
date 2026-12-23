@@ -357,9 +357,10 @@ class DeferredIndexBuilder {
   /**
    * A connection prepared for deferred index work: in autocommit when the dialect builds outside transactions, and with
    * the dialect's session settings. Closing it restores both and closes the connection. A connection broken by the
-   * work, for example because its database session was ended, cannot be restored; that does not hide the outcome of the
-   * work, and is only logged at DEBUG, as the failure of the work is logged already. Any other failure to restore is
-   * logged at WARN, as the connection may go back to its pool with changed settings.
+   * work, for example because its database session was ended, cannot be restored: one the pool has already closed is
+   * left alone, and one that fails with a lost connection is only logged at DEBUG, as the failure of the work is logged
+   * already. Neither hides the outcome of the work. Any other failure to restore is logged at WARN, as the connection
+   * may go back to its pool with changed settings.
    */
   private final class WorkConnection implements AutoCloseable {
 
@@ -402,6 +403,15 @@ class DeferredIndexBuilder {
      */
     @Override
     public void close() {
+      if (isClosedByPool()) {
+        log.debug("A deferred index connection was closed by its pool after its work lost the database session; nothing to restore");
+        try {
+          connection.close();
+        } catch (SQLException e) {
+          log.debug("Closing a deferred index connection the pool had closed failed: " + e.getMessage());
+        }
+        return;
+      }
       List<SQLException> problems = new ArrayList<>();
       if (!restoreStatements.isEmpty()) {
         try {
@@ -430,6 +440,18 @@ class DeferredIndexBuilder {
         log.debug("A deferred index connection lost by its work could not be restored or closed: " + messages);
       } else {
         log.warn("A deferred index connection could not be restored or closed; it may go back to its pool with changed settings: " + messages);
+      }
+    }
+
+
+    /**
+     * @return whether the connection is closed already, as a pool closes a connection whose database session has ended.
+     */
+    private boolean isClosedByPool() {
+      try {
+        return connection.isClosed();
+      } catch (SQLException e) {
+        return false;
       }
     }
 

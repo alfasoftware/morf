@@ -639,6 +639,31 @@ public class TestDeferredIndexBuilder {
 
 
   /**
+   * A connection the pool closed because the build lost its database session has nothing left to restore: no
+   * statement is run on it, and the outcome of the build stands.
+   */
+  @Test
+  public void testConnectionClosedByPoolNotRestored() throws SQLException {
+    // given
+    givenRow(DeferredIndexStatus.PENDING, 0);
+    when(dialect.deferredIndexBuildRequiresAutoCommit()).thenReturn(true);
+    when(connection.getAutoCommit()).thenReturn(false);
+    when(dialect.isIndexValid(connection, "Customer", "Customer_1")).thenReturn(Optional.empty());
+    when(dialect.applyDeferredIndexSessionSettings(connection, Duration.ZERO)).thenReturn(List.of("RESTORE"));
+    when(connection.isClosed()).thenReturn(true);
+
+    // when
+    DeferredIndexBuildOutcome outcome = builder.build("Customer", "Customer_1");
+
+    // then
+    assertEquals(DeferredIndexBuildOutcome.BUILT, outcome);
+    verify(statement, never()).execute("RESTORE");
+    verify(connection, never()).setAutoCommit(false);
+    verify(connection).close();
+  }
+
+
+  /**
    * Session settings that cannot be changed are an unexpected error; the connection is closed.
    */
   @Test
