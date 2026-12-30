@@ -46,7 +46,9 @@ import java.sql.Types;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Executor;
 
+import org.alfasoftware.morf.jdbc.ParallelQueries.Query;
 import org.alfasoftware.morf.jdbc.ResultSetMismatch.MismatchType;
 import org.alfasoftware.morf.metadata.StatementParameters;
 import org.alfasoftware.morf.sql.SelectStatement;
@@ -97,6 +99,39 @@ public class ResultSetComparer {
 
 
     /**
+     * Creates a {@link ResultSetComparer} which runs the left and right queries at the same time, for the
+     * {@code compare} methods which take {@link SelectStatement}s. The left query is given to the executor and the right
+     * query runs on the calling thread. If the executor does not start the left query, it also runs on the calling
+     * thread, after the right query.
+     *
+     * <p>If both sides of a comparison use the same {@link Connection}, the executor is not used and the queries run one
+     * after the other. Two {@link Connection}s which share an underlying database connection cannot be detected, and must
+     * not be used with an executor.</p>
+     *
+     * <p>The JDBC driver, and any connection pool, must allow a statement to be run on a different thread from the one
+     * which created it.</p>
+     *
+     * <p>If either query fails, the other is cancelled. Some databases then reject further statements in the same
+     * transaction, so roll back both connections before using either of them again.</p>
+     *
+     * <p>If the calling thread is interrupted while waiting for the left query, that query is cancelled and the comparison
+     * fails with a {@link RuntimeSqlException}. The thread's interrupt flag is still set afterwards.</p>
+     *
+     * <p>An implementation which does not override this method ignores the executor, and runs the queries one after the
+     * other.</p>
+     *
+     * @param leftConnectionResources resources for the left query
+     * @param rightConnectionResources resources for the right query
+     * @param terminatePredicate a Predicate to terminate the query
+     * @param queryExecutor runs the left query. The caller is responsible for shutting this down, if necessary.
+     * @return {@link ResultSetComparer} that uses the supplied corresponding connections, each for the corresponding query
+     */
+    default ResultSetComparer create(ConnectionResources leftConnectionResources, ConnectionResources rightConnectionResources, Predicate<Void> terminatePredicate, @SuppressWarnings("unused") Executor queryExecutor) {
+      return create(leftConnectionResources, rightConnectionResources, terminatePredicate);
+    }
+
+
+    /**
      * @param leftConnectionResources resources for the left query
      * @param rightConnectionResources resources for the right query
      * @return {@link ResultSetComparer} that uses the supplied corresponding connections, each for the corresponding query
@@ -133,6 +168,11 @@ public class ResultSetComparer {
     }
 
     @Override
+    public ResultSetComparer create(ConnectionResources leftConnectionResources, ConnectionResources rightConnectionResources, Predicate<Void> terminatePredicate, Executor queryExecutor) {
+      return new ResultSetComparer(leftConnectionResources, rightConnectionResources, terminatePredicate, queryExecutor, databaseEquivalentStringComparator);
+    }
+
+    @Override
     public ResultSetComparer create(ConnectionResources leftConnectionResources, ConnectionResources rightConnectionResources) {
       return new ResultSetComparer(leftConnectionResources, rightConnectionResources, databaseEquivalentStringComparator);
     }
@@ -151,6 +191,7 @@ public class ResultSetComparer {
   private final SqlDialect leftSqlDialect;
   private final SqlDialect rightSqlDialect;
   private final Optional<Predicate<Void>> terminatePredicate;
+  private final Optional<Executor> queryExecutor;
   private final Provider<DatabaseEquivalentStringComparator> databaseEquivalentStringComparator;
 
 
@@ -162,6 +203,7 @@ public class ResultSetComparer {
     this.leftSqlDialect = connectionResources.sqlDialect();
     this.rightSqlDialect = connectionResources.sqlDialect();
     this.terminatePredicate = Optional.empty();
+    this.queryExecutor = Optional.empty();
     this.databaseEquivalentStringComparator = databaseEquivalentStringComparator;
   }
 
@@ -176,6 +218,7 @@ public class ResultSetComparer {
     this.leftSqlDialect = leftConnectionResources.sqlDialect();
     this.rightSqlDialect = rightConnectionResources.sqlDialect();
     this.terminatePredicate = Optional.empty();
+    this.queryExecutor = Optional.empty();
     this.databaseEquivalentStringComparator = databaseEquivalentStringComparator;
   }
 
@@ -190,6 +233,23 @@ public class ResultSetComparer {
     this.leftSqlDialect = leftConnectionResources.sqlDialect();
     this.rightSqlDialect = rightConnectionResources.sqlDialect();
     this.terminatePredicate = Optional.of(terminatePredicate);
+    this.queryExecutor = Optional.empty();
+    this.databaseEquivalentStringComparator = databaseEquivalentStringComparator;
+  }
+
+
+  /**
+   * Injected constructor.
+   */
+  ResultSetComparer(ConnectionResources leftConnectionResources,
+                    ConnectionResources rightConnectionResources,
+                    Predicate<Void> terminatePredicate,
+                    Executor queryExecutor,
+                    Provider<DatabaseEquivalentStringComparator> databaseEquivalentStringComparator) {
+    this.leftSqlDialect = leftConnectionResources.sqlDialect();
+    this.rightSqlDialect = rightConnectionResources.sqlDialect();
+    this.terminatePredicate = Optional.of(terminatePredicate);
+    this.queryExecutor = Optional.of(queryExecutor);
     this.databaseEquivalentStringComparator = databaseEquivalentStringComparator;
   }
 
@@ -215,11 +275,10 @@ public class ResultSetComparer {
     String leftSql = leftSqlDialect.convertStatementToSQL(left);
     String rightSql = rightSqlDialect.convertStatementToSQL(right);
     try (Statement statementLeft = leftConnection.createStatement();
-         Statement statementRight = rightConnection.createStatement();
-         ResultSet rsLeft = statementLeft.executeQuery(leftSql);
-         ResultSet rsRight = statementRight.executeQuery(rightSql)) {
-      asList(resultSetValidations).forEach(validator -> validator.validateBeforeNext(rsLeft, rsRight));
-      return compare(keyColumns, rsLeft, rsRight, callback, resultSetValidations);
+         Statement statementRight = rightConnection.createStatement()) {
+      Query leftQuery = new Query(() -> statementLeft.executeQuery(leftSql), statementLeft::cancel);
+      Query rightQuery = new Query(() -> statementRight.executeQuery(rightSql), statementRight::cancel);
+      return runAndCompare(keyColumns, leftQuery, rightQuery, leftConnection != rightConnection, callback, resultSetValidations);
     } catch (SQLException e) {
       throw new RuntimeSqlException("Error comparing SQL statements [" + leftSql + ", " + rightSql + "]", e);
     }
@@ -251,12 +310,12 @@ public class ResultSetComparer {
   public int compare(int[] keyColumns, SelectStatement left, SelectStatement right, Connection leftConnection, Connection rightConnection, CompareCallback callback,
                      StatementParameters leftStatementParameters, StatementParameters rightStatementParameters, ResultSetValidation... resultSetValidations) {
     try (NamedParameterPreparedStatement statementLeft = NamedParameterPreparedStatement.parseSql(leftSqlDialect.convertStatementToSQL(left), leftSqlDialect).createForQueryOn(leftConnection);
-         NamedParameterPreparedStatement statementRight = NamedParameterPreparedStatement.parseSql(rightSqlDialect.convertStatementToSQL(right), rightSqlDialect).createForQueryOn(rightConnection);
-         ResultSet rsLeft = parameteriseAndExecute(statementLeft, left, leftStatementParameters, leftSqlDialect);
-         ResultSet rsRight = parameteriseAndExecute(statementRight, right, rightStatementParameters, rightSqlDialect)) {
-      // Execute additional validations on the result sets prior to moving the cursor to the first row
-      asList(resultSetValidations).forEach(validator -> validator.validateBeforeNext(rsLeft, rsRight));
-      return compare(keyColumns, rsLeft, rsRight, callback, resultSetValidations);
+         NamedParameterPreparedStatement statementRight = NamedParameterPreparedStatement.parseSql(rightSqlDialect.convertStatementToSQL(right), rightSqlDialect).createForQueryOn(rightConnection)) {
+      // The left query may run on another thread, so its parameters are set here. The right query always runs on this thread.
+      leftSqlDialect.prepareStatementParameters(statementLeft, leftSqlDialect.extractParameters(left), leftStatementParameters);
+      Query leftQuery = new Query(statementLeft::executeQuery, statementLeft::cancel);
+      Query rightQuery = new Query(() -> parameteriseAndExecute(statementRight, right, rightStatementParameters, rightSqlDialect), statementRight::cancel);
+      return runAndCompare(keyColumns, leftQuery, rightQuery, leftConnection != rightConnection, callback, resultSetValidations);
     } catch (SQLException e) {
       throw new RuntimeSqlException("Error comparing SQL statements [" + left + ", " + right + "]", e);
     }
@@ -286,6 +345,32 @@ public class ResultSetComparer {
   private static ResultSet parameteriseAndExecute(NamedParameterPreparedStatement statement, SelectStatement select, StatementParameters parameters, SqlDialect dialect) throws SQLException {
     dialect.prepareStatementParameters(statement, dialect.extractParameters(select), parameters);
     return statement.executeQuery();
+  }
+
+
+  /**
+   * Runs both queries, in parallel if possible, then validates and compares their results.
+   */
+  private int runAndCompare(int[] keyColumns, Query left, Query right, boolean separateConnections, CompareCallback callback, ResultSetValidation... resultSetValidations) throws SQLException {
+    if (queryExecutor.isPresent() && separateConnections) {
+      new ParallelQueries(left, right).run(queryExecutor.get());
+      try (ResultSet rsLeft = left.getResultSet();
+           ResultSet rsRight = right.getResultSet()) {
+        return validateAndCompare(keyColumns, rsLeft, rsRight, callback, resultSetValidations);
+      }
+    }
+
+    try (ResultSet rsLeft = left.execute();
+         ResultSet rsRight = right.execute()) {
+      return validateAndCompare(keyColumns, rsLeft, rsRight, callback, resultSetValidations);
+    }
+  }
+
+
+  private int validateAndCompare(int[] keyColumns, ResultSet left, ResultSet right, CompareCallback callback, ResultSetValidation... resultSetValidations) {
+    // Execute additional validations on the result sets prior to moving the cursor to the first row
+    asList(resultSetValidations).forEach(validator -> validator.validateBeforeNext(left, right));
+    return compare(keyColumns, left, right, callback, resultSetValidations);
   }
 
 

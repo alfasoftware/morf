@@ -153,6 +153,16 @@ public class NamedParameterPreparedStatement implements AutoCloseable {
 
 
   /**
+   * @see PreparedStatement#cancel()
+   * @exception SQLException if a database access error occurs or
+   * this method is called on a closed <code>PreparedStatement</code>
+   */
+  void cancel() throws SQLException {
+    statement.cancel();
+  }
+
+
+  /**
    * @see PreparedStatement#executeUpdate()
    * @return either (1) the row count for SQL Data Manipulation Language (DML) statements
    *         or (2) 0 for SQL statements that return nothing

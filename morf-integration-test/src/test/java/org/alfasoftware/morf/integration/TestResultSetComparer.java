@@ -46,19 +46,24 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import javax.sql.DataSource;
 
 import org.alfasoftware.morf.dataset.DataSetConnector;
 import org.alfasoftware.morf.dataset.DataSetProducer;
 import org.alfasoftware.morf.guicesupport.InjectMembersRule;
+import org.alfasoftware.morf.jdbc.ConnectionResources;
 import org.alfasoftware.morf.jdbc.DatabaseDataSetConsumer;
 import org.alfasoftware.morf.jdbc.ResultSetComparer;
 import org.alfasoftware.morf.jdbc.ResultSetComparer.CompareCallback;
 import org.alfasoftware.morf.jdbc.ResultSetComparer.ResultSetValidation;
 import org.alfasoftware.morf.jdbc.ResultSetMismatch;
 import org.alfasoftware.morf.jdbc.ResultSetMismatch.MismatchType;
+import org.alfasoftware.morf.jdbc.RuntimeSqlException;
 import org.alfasoftware.morf.metadata.DataSetUtils;
 import org.alfasoftware.morf.metadata.DataType;
 import org.alfasoftware.morf.metadata.Schema;
@@ -75,6 +80,7 @@ import org.junit.Test;
 import org.junit.rules.ExpectedException;
 import org.mockito.ArgumentCaptor;
 
+import com.google.common.base.Predicate;
 import com.google.common.collect.ImmutableSet;
 import com.google.inject.Inject;
 import com.google.inject.Provider;
@@ -93,12 +99,15 @@ import net.jcip.annotations.NotThreadSafe;
 @NotThreadSafe
 public class TestResultSetComparer {
 
+  private static final Predicate<Void> NEVER_TERMINATE = v -> false;
+
   @Rule public InjectMembersRule injectMembersRule = new InjectMembersRule(new TestingDataSourceModule(), new TestingDatabaseEquivalentStringComparator.Module());
   @Rule public ExpectedException thrown = ExpectedException.none();
 
   @Inject private Provider<DatabaseDataSetConsumer> databaseDataSetConsumer;
   @Inject private Provider<DatabaseSchemaManager> schemaManager;
   @Inject private ResultSetComparer.Factory resultSetComparerFactory;
+  @Inject private ConnectionResources connectionResources;
 
   private ResultSetComparer resultSetComparer;
 
@@ -912,6 +921,157 @@ public class TestResultSetComparer {
     StatementParameters rightParams = DataSetUtils.statementParameters().setInteger("param1", 1); // <-- Exist
 
     resultSetComparer.compare(new int[]{}, left, right, connection, connection, mock(CompareCallback.class), leftParams, rightParams, ResultSetValidation.NON_ZERO_RESULT);
+  }
+
+
+  /**
+   * Tests that running the queries in parallel finds the same mismatches as running them one after the other.
+   */
+  @Test
+  public void testParallelQueriesFindSameMismatches() throws SQLException {
+    SelectStatement left = select(field("stringKey"), field("nullableDateCol"), field("nullableDecimalCol")).from(tableRef("SingleKeyLeft"));
+    SelectStatement right = select(field("stringKey"), field("nullableDateCol"), field("nullableDecimalCol")).from(tableRef("SingleKeyMismatchRight"));
+
+    List<String> sequentialMismatches = new ArrayList<>();
+    int sequentialCount = resultSetComparer.compare(new int[]{1}, left, right, connection, m -> sequentialMismatches.add(m.toString()));
+
+    List<String> parallelMismatches = new ArrayList<>();
+    int parallelCount = withParallelComparer(NEVER_TERMINATE, (comparer, rightConnection) ->
+      comparer.compare(new int[]{1}, left, right, connection, rightConnection, m -> parallelMismatches.add(m.toString())));
+
+    assertEquals("Mismatch count", 4, sequentialCount);
+    assertEquals("Mismatch count", sequentialCount, parallelCount);
+    assertEquals("Mismatches", sequentialMismatches, parallelMismatches);
+  }
+
+
+  /**
+   * Tests that parameters are applied to the correct side when the queries run in parallel.
+   */
+  @Test
+  public void testParallelQueriesWithStatementParameters() throws SQLException {
+    SelectStatement left = select(count()).from(tableRef("MultiKeyLeft")).where(field("intKey").eq(parameter("param1").type(INTEGER)));
+    SelectStatement right = select(count()).from(tableRef("MultiKeyMatchRight")).where(field("stringKey").eq(parameter("param2").type(STRING)));
+
+    checkSingleMismatchInParallel(left, right,
+      DataSetUtils.statementParameters().setInteger("param1", 2), // <-- Exists
+      DataSetUtils.statementParameters().setString("param2", "NonExistent"), // <-- Does not exist
+      "1", "0");
+  }
+
+
+  /**
+   * Tests using statement parameters on the left side only when the queries run in parallel.
+   */
+  @Test
+  public void testParallelQueriesWithStatementParametersLeftOnly() throws SQLException {
+    SelectStatement left = select(count()).from(tableRef("MultiKeyLeft")).where(field("intKey").eq(parameter("param1").type(INTEGER)));
+    SelectStatement right = select(count()).from(tableRef("MultiKeyMatchRight"));
+
+    checkSingleMismatchInParallel(left, right,
+      DataSetUtils.statementParameters().setInteger("param1", 2),
+      DataSetUtils.statementParameters(),
+      "1", "3");
+  }
+
+
+  /**
+   * Tests using statement parameters on the right side only when the queries run in parallel.
+   */
+  @Test
+  public void testParallelQueriesWithStatementParametersRightOnly() throws SQLException {
+    SelectStatement left = select(count()).from(tableRef("MultiKeyLeft"));
+    SelectStatement right = select(count()).from(tableRef("MultiKeyMatchRight")).where(field("intKey").eq(parameter("param1").type(INTEGER)));
+
+    checkSingleMismatchInParallel(left, right,
+      DataSetUtils.statementParameters(),
+      DataSetUtils.statementParameters().setInteger("param1", 2),
+      "3", "1");
+  }
+
+
+  /**
+   * Tests that the non empty result validation still applies when the queries run in parallel.
+   */
+  @Test
+  public void testParallelQueriesWithNonEmptyResultValidation() throws SQLException {
+    SelectStatement left = select(field("intKey")).from(tableRef("MultiKeyLeft")).where(field("intKey").eq(parameter("param1").type(INTEGER)));
+    SelectStatement right = select(field("intKey")).from(tableRef("MultiKeyMatchRight")).where(field("intKey").eq(parameter("param1").type(INTEGER)));
+
+    StatementParameters exists = DataSetUtils.statementParameters().setInteger("param1", 2);
+    StatementParameters doesNotExist = DataSetUtils.statementParameters().setInteger("param1", 99);
+
+    IllegalStateException exception = assertThrows(IllegalStateException.class, () -> withParallelComparer(NEVER_TERMINATE, (comparer, rightConnection) ->
+      comparer.compare(new int[]{}, left, right, connection, rightConnection, mock(CompareCallback.class), doesNotExist, doesNotExist, ResultSetValidation.NON_EMPTY_RESULT)));
+    assertTrue(exception.getMessage().contains("The following queries should return at least one record"));
+
+    assertEquals("Only left has a record", 1, withParallelComparer(NEVER_TERMINATE, (comparer, rightConnection) ->
+      comparer.compare(new int[]{}, left, right, connection, rightConnection, mock(CompareCallback.class), exists, doesNotExist, ResultSetValidation.NON_EMPTY_RESULT)));
+    assertEquals("Only right has a record", 1, withParallelComparer(NEVER_TERMINATE, (comparer, rightConnection) ->
+      comparer.compare(new int[]{}, left, right, connection, rightConnection, mock(CompareCallback.class), doesNotExist, exists, ResultSetValidation.NON_EMPTY_RESULT)));
+  }
+
+
+  /**
+   * Tests that the terminate predicate still stops the comparison early when the queries run in parallel.
+   */
+  @Test
+  public void testParallelQueriesWithTerminatePredicate() throws SQLException {
+    SelectStatement left = select(field("stringKey"), field("nullableDateCol"), field("nullableDecimalCol")).from(tableRef("SingleKeyLeft"));
+    SelectStatement right = select(field("stringKey"), field("nullableDateCol"), field("nullableDecimalCol")).from(tableRef("SingleKeyMismatchRight"));
+
+    int mismatchCount = withParallelComparer(v -> true, (comparer, rightConnection) ->
+      comparer.compare(new int[]{1}, left, right, connection, rightConnection, mock(CompareCallback.class)));
+
+    assertEquals("Should stop after the two mismatches on the first row", 2, mismatchCount);
+  }
+
+
+  /**
+   * Tests that an error from the database is reported when the queries run in parallel.
+   */
+  @Test
+  public void testParallelQueriesWithInvalidQuery() throws SQLException {
+    SelectStatement valid = select(field("stringKey")).from(tableRef("SingleKeyLeft"));
+    SelectStatement invalid = select(field("stringKey")).from(tableRef("NoSuchTable"));
+
+    RuntimeSqlException exception = assertThrows(RuntimeSqlException.class, () -> withParallelComparer(NEVER_TERMINATE, (comparer, rightConnection) ->
+      comparer.compare(new int[]{1}, valid, invalid, connection, rightConnection, mock(CompareCallback.class))));
+    assertTrue(exception.getCause() instanceof SQLException);
+
+    // Some databases only accept a rollback after a query has failed or been cancelled
+    connection.rollback();
+  }
+
+
+  private void checkSingleMismatchInParallel(SelectStatement left, SelectStatement right, StatementParameters leftParams, StatementParameters rightParams, String leftValue, String rightValue) throws SQLException {
+    List<ResultSetMismatch> mismatches = new ArrayList<>();
+    withParallelComparer(NEVER_TERMINATE, (comparer, rightConnection) ->
+      comparer.compare(new int[]{}, left, right, connection, rightConnection, mismatches::add, leftParams, rightParams));
+
+    assertEquals("Mismatch count", 1, mismatches.size());
+    checkMismatch(mismatches.get(0), MISMATCH, leftValue, rightValue, 1);
+  }
+
+
+  /**
+   * Runs a comparison with an executor, and a second connection for the right side, so that the queries run in parallel.
+   */
+  private int withParallelComparer(Predicate<Void> terminatePredicate, ParallelComparison comparison) throws SQLException {
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try (Connection rightConnection = dataSource.getConnection()) {
+      return comparison.compare(resultSetComparerFactory.create(connectionResources, connectionResources, terminatePredicate, executor), rightConnection);
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+
+  /**
+   * A comparison to run using {@link #withParallelComparer(Predicate, ParallelComparison)}.
+   */
+  private interface ParallelComparison {
+    int compare(ResultSetComparer comparer, Connection rightConnection);
   }
 
 }
